@@ -1,0 +1,20 @@
+
+[project]
+name = "alpholio"
+version = "0.1.0"
+description = "A simple, extensible asset portfolio management tool."
+authors = [{ name = "Your Name", email = "you@example.com" }]
+
+dependencies = [
+   "pydantic",
+   "pydantic-settings",
+   "tenacity>=8.5.0",
+   "requests-cache>=1.2.1",
+   "requests>=2.32.4",
+]
+
+[dependency-groups]
+dev = [
+    "jupyter>=1.1.1",
+    "ruff>=0.12.1",
+]
