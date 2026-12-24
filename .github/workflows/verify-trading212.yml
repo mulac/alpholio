@@ -17,10 +17,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: pipx install uv==0.8.22
-      - run: uv run --locked --no-dev python -m unittest discover -s tests
-      - run: .venv/bin/python -m alpholio.verify
+          ref: 4de60f1b1a74e52b4d163cc8332debf4028deea5
+          sparse-checkout: trusted
+      - run: python3 -I -S trusted/collect.py
         env:
-          ACCOUNT: ${{ inputs.account }}
           KEY: ${{ secrets[format('TRADING212_{0}_API_KEY', inputs.account)] }}
           SECRET: ${{ secrets[format('TRADING212_{0}_SECRET_KEY', inputs.account)] }}
