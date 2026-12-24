@@ -53,3 +53,60 @@ successful ingestion. A failed run stores the error class without response detai
 uv lock --check
 uv run --locked python -m unittest discover -s tests -v
 ```
+
+## Fast feedback
+
+Push a branch. Offline verification uses mocked HTTP, an in-memory database and
+no broker credentials. Run the same suite locally with the offline checks above.
+To reproduce a diagnostic category, run:
+
+```sh
+uv run --locked --no-dev python -m alpholio.replay EXACT_SMALL
+```
+
+The first word tests total versus three cash buckets plus investments. The
+second tests investments versus the sum of wallet values. EXACT means zero
+difference. SMALL means a nonzero difference inside a hypothetical nearest-cent
+rounding bound for GBP, USD or EUR. GAP means anything else. A SMALL result
+does not prove rounding. Sequential requests may see different prices.
+All nine pairs are exercised with both signs. No real instruments, identifiers,
+amounts or counts are copied. Each fixture is invented from the category.
+Replay reproduces the mismatch class only. It cannot prove live compatibility.
+
+## Live observer
+
+Dispatch Verify Trading 212 on main once per configured account. The first run
+of this version must print ALPHOLIO_V1. Rerun that job to sample again on the
+same revision. Earlier runs execute older code. Only EXACT_EXACT passes. Other
+codes include MISSING, AUTH, RATE_LIMIT, HTTP, SIZE, NETWORK, SCHEMA and CURRENCY.
+The code and outcome are public. Raw responses stay in memory and are discarded.
+The job checks out a fixed observer commit, runs isolated standard-library Python
+and never runs application code. Keep that commit reachable when merging.
+Review any observer and workflow changes independently.
+
+Repository secrets remain accessible to anyone who can write workflows. Pinning
+this job protects against ordinary application edits only. For stronger separation
+remove both repository secrets after moving to a dedicated trusted host. Revoke
+the old broker key and issue a read-only replacement there. Never give candidate
+code access to the host, its secrets or the ability to deploy workloads there.
+
+## Optional private K3s run
+
+From a separately reviewed copy of trusted/ outside any automatically updated
+checkout, provision the alpholio-observer namespace on a trusted cluster. Use
+a dedicated cluster if other agents can deploy arbitrary workloads or read
+secrets there. Restrict namespace access and egress independently. Create a
+Secret named trading212-isa or trading212-invest with KEY and SECRET fields
+out of band. Use an audited official Python 3.12 slim image digest for IMAGE
+in the form docker.io/library/python@sha256:... including the full digest.
+
+```sh
+python3 -I -S trusted/job.py isa "$IMAGE" | kubectl create -f -
+kubectl -n alpholio-observer logs -f job/NAME_FROM_CREATE
+```
+
+The generator validates the collector checksum and emits a one-shot Job.
+It includes only secret references. There is no service, scheduled refresh,
+remote command listener or raw data store. Only the category should leave the
+trusted host. Kubernetes admins and anyone allowed to create arbitrary pods
+in this namespace must be trusted. No cluster permissions are required for replay.
