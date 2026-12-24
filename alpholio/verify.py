@@ -2,12 +2,30 @@
 
 import os
 from contextlib import closing
+from decimal import Decimal
 
 import httpx
 
 from alpholio.custodians.trading212 import Trading212
 from alpholio.database import connect
 from alpholio.portfolio.management import differences, sync
+
+
+def explain(snapshot, gaps):
+    """Bound possible rounding of each component and its reported sum."""
+    messages = []
+    for field, label in (("total", "account total"), ("investments", "position sum")):
+        if field not in gaps:
+            continue
+        reason = "mismatch"
+        if snapshot.currency in {"GBP", "USD", "EUR"}:
+            # Three cash components + investments + total, or positions + sum.
+            terms = 5 if field == "total" else len(snapshot.positions) + 1
+            bound = Decimal("0.005") * terms
+            reason = ("within possible rounding" if abs(gaps[field]) <= bound
+                      else "exceeds rounding bound")
+        messages.append(f"{label} ({reason})")
+    return ", ".join(messages)
 
 
 def verify(account, key, secret):
@@ -25,7 +43,7 @@ def verify(account, key, secret):
     except Exception:
         raise SystemExit("Response validation or ingestion failed") from None
     if gaps:
-        raise SystemExit("Snapshot loaded but reconciliation differed")
+        raise SystemExit("Reconciliation failed for " + explain(snapshot, gaps))
     print("Summary, positions, ingestion and reconciliation passed")
 
 

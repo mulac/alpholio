@@ -3,10 +3,19 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from alpholio.verify import verify
+from decimal import Decimal
+from types import SimpleNamespace
+
+from alpholio.verify import explain, verify
 
 
 class VerifyTests(unittest.TestCase):
+    def test_report_separates_checks_without_values(self):
+        snapshot = SimpleNamespace(currency="GBP", positions=[object()])
+        message = explain(snapshot, {"total": Decimal("-0.01"), "investments": Decimal("12345")})
+        self.assertEqual(message, "account total (within possible rounding), "
+                         "position sum (exceeds rounding bound)")
+
     def test_missing_secret(self):
         with self.assertRaisesRegex(SystemExit, "Missing account or credentials"):
             verify("isa", "test", "")
