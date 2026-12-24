@@ -110,3 +110,61 @@ It includes only secret references. There is no service, scheduled refresh,
 remote command listener or raw data store. Only the category should leave the
 trusted host. Kubernetes admins and anyone allowed to create arbitrary pods
 in this namespace must be trusted. No cluster permissions are required for replay.
+
+## Reconcile executions and compare an alternative
+
+Run **Audit Trading 212 history** manually on main, using the account whose
+read-only key allows order history, transactions, dividends, summary and positions.
+The pinned job does not persist a ledger. In the public log only fixed statuses
+are emitted. SHARES compares signed quantities per ticker including closed
+positions, CASH compares reconstructed cash with cash buckets, SNAPSHOT checks
+the total and sum of current wallet values. EXACT_WITH_EVENTS means trades alone
+did not match. TRADES_ONLY_MATCH means applying all other fills caused a mismatch.
+UNKNOWN cash may indicate missing permissions or another currency. Never infer
+that the broker is wrong from a gap.
+
+This is a consistency check of returned records starting at zero. It uses individual
+fill IDs, applies BUY/SELL direction to absolute quantities and net wallet values,
+and assumes these values include costs. Non-trade quantities are treated as deltas.
+Deposits are positive, withdrawals and fees negative, transfers and income retain
+their supplied signs. No FX conversion, missing corporate action or opening
+balance is inferred. Endpoints are read sequentially. Activity during capture,
+omitted events and offsetting errors can affect results. Exact quantity agreement
+uses broker marks for present value, not an independent historical price feed.
+
+### Private comparison
+
+Only on a trusted local host, review and copy trusted/{collect,history,export_flows}.py
+at a single fixed revision. Distribute no keys or real flows to CI. In an isolated
+shell with read-only KEY and SECRET supplied by your local secret manager:
+
+```sh
+python3 -I -S trusted/export_flows.py ~/private-flows.json
+```
+
+Append a broker ticker to replace just that ticker. The private file contains
+sensitive dated amounts and totals. Keep it outside the repository. In a separate
+credential-free shell on a trusted machine with a reviewed copy of the calculator:
+
+```sh
+python3 -I -S alpholio/counterfactual.py ~/private-flows.json ~/benchmark.csv --cost-bps 0
+```
+
+Provide a complete daily total-return series with columns date,currency,close,
+ISO dates and positive decimal values. Use the account currency, including
+historical FX, splits and reinvested income. For example, use an accumulating
+fund's adjusted GBP closes. Verify data coverage independently. The calculator
+assumes the first supplied close on or after each London calendar date is tradable,
+rejects gaps over five days at execution or valuation, and ignores future quotes.
+For an intraday snapshot, the last close can be stale. Compare after markets close.
+No taxes, ongoing platform fees or cash interest are simulated in the benchmark.
+
+Whole account mode invests net daily external funding and sells for withdrawals.
+It excludes actual internal trades, dividends and interest from benchmark funding.
+Single ticker mode redirects the same net spend on buys and requires the same
+cash payments on sale and dividend dates. It retains the rest of the portfolio
+at actual terminal value. Costs are basis points of benchmark notional on each
+net buy or sale. Fractional units are allowed. A withdrawal the alternative cannot
+fund stops the run. The comparison reports terminal wealth, not tax basis or IRR.
+Only use the export for a reconciled single-currency history with known coverage.
+In-kind transfers and unsupported corporate actions require additional valuation.
