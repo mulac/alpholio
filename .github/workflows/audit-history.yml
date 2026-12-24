@@ -1,0 +1,25 @@
+name: Audit Trading 212 history
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        type: choice
+        options: [ISA, INVEST]
+        required: true
+
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'mulac/alpholio' && github.actor == 'mulac' && github.triggering_actor == 'mulac' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: b23eb0e9eb124b709a0e8233258e87ca20c3faf7
+          sparse-checkout: trusted
+      - run: python3 -I -S trusted/history.py
+        env:
+          KEY: ${{ secrets[format('TRADING212_{0}_API_KEY', inputs.account)] }}
+          SECRET: ${{ secrets[format('TRADING212_{0}_SECRET_KEY', inputs.account)] }}
