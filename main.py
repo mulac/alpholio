@@ -1,35 +1,28 @@
-import logging
+import argparse
+import os
+from contextlib import closing
 
-from alpholio.portfolio.management import Portfolio
+from alpholio.config import Settings
 from alpholio.custodians.trading212 import Trading212
-from alpholio.config import settings
+from alpholio.database import connect
+from alpholio.portfolio.management import differences, sync
 
 
 def main():
-    """Main entry point for the Alpholio application."""
-    logging.basicConfig(
-        level=logging.DEBUG, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
-    # Instantiate the Trading212 custodian connector with the API key from settings.
-    trading212_isa = Trading212("ISA", api_key=settings.TRADING212_ISA_API_KEY)
-    trading212_invest = Trading212(
-        "Invest",
-        api_key=settings.TRADING212_INVEST_API_KEY,
-        secret_key=settings.TRADING212_INVEST_SECRET_KEY,
-    )
-
-    # Create a portfolio and add the custodian.
-    my_portfolio = Portfolio()
-    my_portfolio.add_custodian(trading212_isa)
-    my_portfolio.add_custodian(trading212_invest)
-
-    # Sync trades and calculate holdings.
-    my_portfolio.sync_data()
-    my_portfolio.process()
-
-    # Display the portfolio.
-    my_portfolio.display()
+    parser = argparse.ArgumentParser(description="Sync a read-only Trading 212 snapshot")
+    parser.add_argument("account", choices=["isa", "invest"])
+    args = parser.parse_args()
+    os.umask(0o077)
+    settings = Settings()
+    provider = Trading212(args.account, *settings.credentials(args.account))
+    settings.db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(connect(settings.db)) as db:
+        snapshot = sync(db, provider).snapshot
+    print(f"{args.account} {snapshot.observed_at}: {snapshot.currency} {snapshot.total}, "
+          f"cash {snapshot.cash}, investments {snapshot.investments}, "
+          f"{len(snapshot.positions)} positions")
+    if gaps := differences(snapshot):
+        raise SystemExit(f"Saved with reconciliation differences: {gaps}")
 
 
 if __name__ == "__main__":

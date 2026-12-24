@@ -1,19 +1,20 @@
-from pydantic_settings import BaseSettings
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Manages application settings and secrets."""
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    db: Path = Path("data/alpholio.sqlite")
+    trading212_isa_api_key: SecretStr | None = None
+    trading212_isa_secret_key: SecretStr | None = None
+    trading212_invest_api_key: SecretStr | None = None
+    trading212_invest_secret_key: SecretStr | None = None
 
-    TRADING212_ISA_API_KEY: str
-    TRADING212_INVEST_API_KEY: str
-    TRADING212_INVEST_SECRET_KEY: str
-
-    LOG_LEVEL: str = "DEBUG"
-
-    DB: str = ":memory:"
-
-    class Config:
-        env_file = ".env"
-
-
-settings = Settings()
+    def credentials(self, label):
+        key = getattr(self, f"trading212_{label}_api_key")
+        secret = getattr(self, f"trading212_{label}_secret_key")
+        if not key or not secret:
+            raise ValueError(f"Missing Trading 212 key or secret for {label}")
+        return key.get_secret_value(), secret.get_secret_value()
