@@ -1,0 +1,57 @@
+name: Verify Trading 212
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        type: choice
+        required: true
+        options: [isa, invest]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'mulac/alpholio' && github.actor == 'mulac' && github.triggering_actor == 'mulac' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Prepare exact public revision and locked runtime
+        run: |
+          git init -q
+          git fetch --depth=1 https://github.com/mulac/alpholio.git "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          python3 -m venv .tools
+          .tools/bin/pip install uv==0.8.22
+          .tools/bin/uv sync --locked --no-dev --python /usr/bin/python3
+          .venv/bin/python -m unittest discover -s tests
+      - name: Check account and positions without publishing financial data
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          KEY: ${{ secrets[format('TRADING212_{0}_API_KEY', inputs.account == 'isa' && 'ISA' || 'INVEST')] }}
+          SECRET: ${{ secrets[format('TRADING212_{0}_SECRET_KEY', inputs.account == 'isa' && 'ISA' || 'INVEST')] }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          from contextlib import closing
+          import httpx
+          from alpholio.custodians.trading212 import Trading212
+          from alpholio.database import connect
+          from alpholio.portfolio.management import differences, sync
+
+          if not os.environ["KEY"] or not os.environ["SECRET"]:
+              raise SystemExit("Missing API key or secret")
+          try:
+              provider = Trading212(os.environ["ACCOUNT"], os.environ["KEY"], os.environ["SECRET"])
+              with closing(connect(":memory:")) as db:
+                  snapshot = sync(db, provider).snapshot
+                  gaps = differences(snapshot)
+          except httpx.HTTPStatusError as error:
+              raise SystemExit(f"Broker returned HTTP {error.response.status_code}") from None
+          except httpx.RequestError:
+              raise SystemExit("Broker connection failed") from None
+          except Exception:
+              raise SystemExit("Response validation or ingestion failed") from None
+          if gaps:
+              raise SystemExit("Snapshot loaded but reconciliation differed")
+          print("Summary, positions, ingestion and reconciliation passed")
+          PY
