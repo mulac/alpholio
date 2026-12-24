@@ -14,3 +14,12 @@ venv/
 .env
 *.db
 *.sqlite
+
+.venv/
+.env.*
+responses/
+*.db-*
+*.sqlite*
+*.jsonl
+*.csv
+data/

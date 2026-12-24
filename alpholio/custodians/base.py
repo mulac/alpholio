@@ -1,20 +1,12 @@
-from abc import ABC, abstractmethod
-from typing import List
-from alpholio.core.models import Trade, Cashflow
+from typing import Protocol
+
+from alpholio.core.models import Batch
 
 
-class CustodianConnector(ABC):
-    """Abstract base class for all custodian connectors."""
+class Provider(Protocol):
+    provider: str
+    label: str
 
-    def __init__(self, name: str):
-        self.account_name = name
-
-    @abstractmethod
-    def get_trades(self) -> List[Trade]:
-        """Retrieve a list of trades from the custodian."""
-        pass
-
-    @abstractmethod
-    def get_cashflows(self) -> List[Cashflow]:
-        """Retrieve a list of cashflows from the custodian."""
-        pass
+    def sync(self, cursor: str | None) -> Batch:
+        """Return one account's complete snapshot and/or incremental events."""
+        ...
