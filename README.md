@@ -94,6 +94,10 @@ summing funding and spending across accounts without matching internal transfers
 2. Set TRADING212_ISA_API_KEY and TRADING212_ISA_SECRET_KEY in the environment
    or a local .env file with mode 600. For Invest replace ISA with INVEST.
 3. Run `uv run --locked python main.py isa` or `uv run --locked python main.py invest`.
+   Snapshot sync stays compatible with account-summary and positions keys. When
+   the key also allows history, Alpholio pages orders, transactions and dividends
+   into the ledger as buys, sells, deposits, withdrawals, fees and dividends.
+   A missing history scope leaves the snapshot in place and records no events.
 4. Compare total, cash, investments and position count to the app. Check quantities
    per ticker using current_positions. Repeat and check the latest view stays
    account-scoped. Each fresh observation intentionally adds a dated snapshot.
@@ -130,7 +134,8 @@ successful ingestion. A failed run stores the error class without response detai
 
 The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
-`GET /` and `GET /api/status` show the current ledger. Keep the service on the
+`GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
+`/api/cashflows` and `/api/backtest` are read-only JSON. Keep the service on the
 tailnet. Do not publish the volume, token file or status page.
 
 Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
@@ -150,6 +155,33 @@ docker run --rm -p 8080:8080 -v alpholio-data:/data \
 
 GitHub Actions publishes `ghcr.io/mulac/alpholio:sha-<commit>` for `linux/amd64`
 and `linux/arm64` on `main`. Pin the digest in the cluster manifests.
+
+## Cash-flow ledger and backtests
+
+Posted events keep their provider-native `kind`. `event_details.flow_type` stores
+the canonical type: deposit, withdrawal, dividend, interest, fee, buy, sell,
+transfer, spending, fx, corporate_action or other. GBP is the base currency.
+Native amounts stay in source currency. Conversion uses `fx_to_base` when the
+row is not already GBP. Inspect `provider_status` for last success and last
+error class. The dashboard shows the same health without source payloads.
+
+Replay broker cash flows against an allocation:
+
+```sh
+uv run --locked python main.py backtest --weights VWRL:0.6,VUSA:0.4 --benchmark VWRL
+```
+
+The default price source is a bundled deterministic fixture so the command and
+UI work offline. Point `--prices` or `PRICE_SERIES` at a CSV with
+`date,symbol,currency,close` for real history. `--cache` / `PRICE_CACHE` reuse a
+JSON series. `--live` may fetch public quotes when online; tests never do.
+Bank spending is excluded unless `--include-bank-spending` is set. Broker
+deposits and withdrawals are the default funding source so Monzo transfers are
+not double-counted.
+
+The engine reports XIRR, time-weighted return, max drawdown, net contributions
+versus market value, monthly and annual cash-flow breakdowns, and strategy
+versus benchmark terminals. Fixture prices are total-return series in GBP.
 
 ## Offline checks
 

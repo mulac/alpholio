@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     sync_interval: int = Field(default=0, ge=0)
     monzo_label: str = "default"
     ibkr_label: str = "default"
+    price_series: Path | None = None
+    price_cache: Path | None = None
+    base_currency: str = "GBP"
 
     def credentials(self, label):
         key = getattr(self, f"trading212_{label}_api_key")

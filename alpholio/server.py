@@ -1,27 +1,18 @@
-"""Read-only HTTP status page and health probes for a long-running process."""
+"""Read-only HTTP dashboard, JSON API and health probes for a long-running process."""
 
 import json
 import threading
 from contextlib import closing
-from html import escape
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
+from alpholio.backtest.engine import parse_weights, run
+from alpholio.backtest.prices import PriceError, load_prices
+from alpholio.dashboard import PAGE
 from alpholio.database import connect
+from alpholio.ledger import cash_flows, overview, provider_health
 from alpholio.sync import ingest_configured, prepare_storage
-
-PAGE = """<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Alpholio</title>
-<style>
-body{font:16px/1.4 sans-serif;margin:2rem;max-width:52rem}
-table{border-collapse:collapse;width:100%}
-th,td{border-bottom:1px solid #ccc;padding:.4rem;text-align:left}
-.muted{color:#555}
-</style></head><body>
-<h1>Alpholio</h1>
-<p class="muted">Read-only ledger. Amounts stay on this host. Sync runs from the configured accounts.</p>
-%s
-</body></html>
-"""
 
 
 def ready(settings):
@@ -34,51 +25,26 @@ def ready(settings):
 def snapshot(settings):
     prepare_storage(settings)
     with closing(connect(settings.db)) as db:
-        accounts = db.execute(
-            "SELECT a.provider,a.label,s.observed_at,s.currency,s.total,s.cash,s.investments,"
-            "(SELECT count(*) FROM positions p WHERE p.run=s.run) "
-            "FROM accounts a LEFT JOIN snapshots s ON s.account=a.id AND s.observed_at=("
-            "SELECT max(observed_at) FROM snapshots WHERE account=a.id) "
-            "ORDER BY a.provider,a.label"
-        ).fetchall()
+        data = overview(db, settings.accounts())
         runs = db.execute(
             "SELECT provider,label,started_at,finished_at,error_type FROM sync_runs "
             "ORDER BY id DESC LIMIT 20"
         ).fetchall()
-    return dict(
-        accounts=[dict(provider=row[0], label=row[1], observed_at=row[2], currency=row[3],
-                       total=row[4], cash=row[5], investments=row[6], positions=row[7])
-                  for row in accounts],
-        runs=[dict(provider=row[0], label=row[1], started_at=row[2], finished_at=row[3],
-                   error=row[4]) for row in runs],
-        configured=list(settings.accounts()),
-        interval=settings.sync_interval,
-    )
+    data["runs"] = [dict(provider=row[0], label=row[1], started_at=row[2], finished_at=row[3],
+                         error=row[4]) for row in runs]
+    data["configured"] = list(settings.accounts())
+    data["interval"] = settings.sync_interval
+    return data
 
 
-def render(data):
-    rows = []
-    for account in data["accounts"]:
-        rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
-                    "<td>%s</td><td>%s</td><td>%s</td></tr>" % tuple(
-                        escape("" if value is None else str(value))
-                        for value in (account["provider"], account["label"], account["observed_at"],
-                                      account["currency"], account["total"], account["cash"],
-                                      account["investments"], account["positions"])))
-    table = ("<table><thead><tr><th>Provider</th><th>Label</th><th>Observed</th>"
-             "<th>Currency</th><th>Total</th><th>Cash</th><th>Investments</th>"
-             "<th>Positions</th></tr></thead><tbody>"
-             + ("".join(rows) or "<tr><td colspan=8>No accounts ingested yet.</td></tr>")
-             + "</tbody></table>")
-    recent = "".join(
-        "<li>%s %s %s %s</li>" % tuple(escape("" if value is None else str(value))
-                                      for value in (run["started_at"], run["provider"],
-                                                    run["label"], run["error"] or "ok"))
-        for run in data["runs"]
-    ) or "<li>No sync runs yet.</li>"
-    configured = escape(", ".join(data["configured"]) or "none")
-    return PAGE.replace("%s", table + "<h2>Recent syncs</h2><ul>" + recent + "</ul>"
-                        + "<p class=muted>Configured sync accounts: " + configured + "</p>", 1)
+def _json(data):
+    return json.dumps(data, default=str)
+
+
+def _prices(settings, symbols, live=False):
+    cache = settings.price_cache
+    csv_path = settings.price_series
+    return load_prices(symbols=symbols, csv_path=csv_path, cache_path=cache, live=live)
 
 
 class Status:
@@ -121,7 +87,8 @@ def handler_for(status):
             self.wfile.write(payload)
 
         def do_GET(self):
-            path = self.path.split("?", 1)[0]
+            parsed = urlsplit(self.path)
+            path, query = parsed.path, parse_qs(parsed.query)
             if path == "/healthz":
                 self._send(200, "ok\n", "text/plain; charset=utf-8")
                 return
@@ -133,16 +100,48 @@ def handler_for(status):
                     return
                 self._send(200, "ok\n", "text/plain; charset=utf-8")
                 return
-            if path in ("/", "/api/status"):
-                try:
-                    data = snapshot(status.settings)
-                except Exception:
-                    self._send(503, "unavailable\n", "text/plain; charset=utf-8")
+            try:
+                if path in ("/", "/index.html"):
+                    self._send(200, PAGE, "text/html; charset=utf-8")
                     return
                 if path == "/api/status":
-                    self._send(200, json.dumps(data), "application/json")
-                else:
-                    self._send(200, render(data), "text/html; charset=utf-8")
+                    self._send(200, _json(snapshot(status.settings)), "application/json")
+                    return
+                if path == "/api/overview":
+                    self._send(200, _json(snapshot(status.settings)), "application/json")
+                    return
+                prepare_storage(status.settings)
+                with closing(connect(status.settings.db)) as db:
+                    if path == "/api/providers":
+                        self._send(200, _json(dict(
+                            providers=provider_health(db, status.settings.accounts())
+                        )), "application/json")
+                        return
+                    if path == "/api/cashflows":
+                        provider = (query.get("provider") or [None])[0]
+                        rows = cash_flows(db, provider=provider)
+                        self._send(200, _json(dict(base_currency="GBP", cash_flows=rows)),
+                                   "application/json")
+                        return
+                    if path == "/api/backtest":
+                        weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
+                        benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
+                        rebalance = (query.get("rebalance") or ["on_flow"])[0]
+                        cost_bps = int((query.get("cost_bps") or ["0"])[0])
+                        as_of = query.get("as_of", [None])[0]
+                        live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
+                        symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
+                        prices = _prices(status.settings, symbols, live=live)
+                        result = run(db, prices, weights=weights, benchmark=benchmark,
+                                     rebalance=rebalance, cost_bps=cost_bps,
+                                     as_of=date.fromisoformat(as_of) if as_of else None)
+                        self._send(200, _json(result.as_dict()), "application/json")
+                        return
+            except (PriceError, ValueError) as exc:
+                self._send(400, _json(dict(error=str(exc))), "application/json")
+                return
+            except Exception:
+                self._send(503, "unavailable\n", "text/plain; charset=utf-8")
                 return
             self._send(404, "not found\n", "text/plain; charset=utf-8")
 
