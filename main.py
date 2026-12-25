@@ -1,39 +1,30 @@
 import argparse
 import os
 import time
-from contextlib import closing
 from pathlib import Path
 
 from alpholio.config import Settings
-from alpholio.custodians.ibkr import FlexError, InteractiveBrokers
-from alpholio.custodians.monzo import Monzo, MonzoError
+from alpholio.custodians.ibkr import FlexError
+from alpholio.custodians.monzo import MonzoError
 from alpholio.custodians.monzo_auth import Tokens, browser_login
-from alpholio.custodians.trading212 import Trading212
-from alpholio.database import connect
-from alpholio.portfolio.management import differences, sync
+from alpholio.server import serve
+from alpholio.sync import ingest, label_for, prepare_storage, provider_for
 
 
-def provider_for(args, settings):
-    if args.account == "monzo":
+def cli_provider(args, settings):
+    if args.account == "monzo" and args.login:
         if not settings.monzo_client_id or not settings.monzo_client_secret:
             raise MonzoError("Set MONZO_CLIENT_ID and MONZO_CLIENT_SECRET")
         tokens = Tokens(settings.monzo_token_file.expanduser(), settings.monzo_client_id,
                         settings.monzo_client_secret.get_secret_value())
-        deadline = None
-        if args.login:
-            code = browser_login(settings.monzo_client_id)
-            deadline = time.monotonic() + 290
-            tokens.access(code=code)
-            input("Approve access in the Monzo app, then press Enter immediately. ")
-        return Monzo(args.label, tokens, account_id=settings.monzo_account_id,
-                     backfill=args.login, history_deadline=deadline)
-    if args.account == "ibkr":
-        token = settings.ibkr_flex_token
-        return InteractiveBrokers(args.label, account_id=settings.ibkr_account_id,
-                                  timezone=settings.ibkr_timezone, file=args.file,
-                                  token=token.get_secret_value() if token and not args.file else None,
-                                  query_id=settings.ibkr_flex_query_id)
-    return Trading212(args.account, *settings.credentials(args.account))
+        code = browser_login(settings.monzo_client_id)
+        deadline = time.monotonic() + 290
+        tokens.access(code=code)
+        input("Approve access in the Monzo app, then press Enter immediately. ")
+        return provider_for("monzo", settings, label=args.label, tokens=tokens,
+                            history_deadline=deadline), True
+    label = getattr(args, "label", None) or label_for(args.account, settings)
+    return provider_for(args.account, settings, label=label, file=getattr(args, "file", None)), False
 
 
 def main():
@@ -47,17 +38,19 @@ def main():
     broker.add_argument("--file", type=Path, help="Read a local XML statement offline")
     for command in (bank, broker):
         command.add_argument("--label", default="default", help="Stable local account alias")
+    commands.add_parser("serve", help="Serve health probes and the read-only ledger")
     args = parser.parse_args()
     os.umask(0o077)
     try:
         settings = Settings()
-        provider = provider_for(args, settings)
-        settings.db.parent.mkdir(parents=True, exist_ok=True)
-        with closing(connect(settings.db)) as db:
-            batch = sync(db, provider)
-            missing = db.execute("SELECT missing_from,missing_to FROM statement_gaps "
-                                 "WHERE provider=? AND label=? ORDER BY missing_from",
-                                 (provider.provider, provider.label)).fetchall()
+        if args.account == "serve":
+            serve(settings)
+            return
+        prepare_storage(settings)
+        provider, backfill = cli_provider(args, settings)
+        if backfill:
+            provider.backfill = True
+        batch, missing, gaps = ingest(settings, args.account, provider=provider)
     except (FlexError, MonzoError) as exc:
         raise SystemExit(str(exc)) from None
     except Exception as exc:
@@ -73,7 +66,7 @@ def main():
               f"({len(batch.events)} events in source)")
     for start, end in missing:
         print(f"No statement coverage from {start} through {end}. Check the report periods.")
-    if gaps := differences(snapshot):
+    if gaps:
         raise SystemExit("Saved with reconciliation differences in " + ", ".join(gaps))
 
 
