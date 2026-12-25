@@ -29,3 +29,7 @@ data/
 *.replay.json
 *.p7m
 *.key
+
+# Private local statements and OAuth state
+*.xml
+monzo.json*

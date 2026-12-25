@@ -26,7 +26,11 @@ def sync(db, provider: Provider):
 
 def differences(snapshot):
     """Report discrepancies in account currency without changing broker figures."""
-    result = {"total": snapshot.total - snapshot.cash - snapshot.investments}
+    accruals = sum(p.amount for p in snapshot.parts if p.kind == "accrual")
+    result = {"total": snapshot.total - snapshot.cash - snapshot.investments - accruals}
+    cash = [p.amount for p in snapshot.parts if p.kind == "cash"]
+    if cash:
+        result["cash"] = snapshot.cash - sum(cash)
     if snapshot.positions is not None:
         result["investments"] = snapshot.investments - sum(
             (p.value for p in snapshot.positions), Decimal(0)

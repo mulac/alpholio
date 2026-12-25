@@ -1,5 +1,6 @@
+from datetime import date
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -20,6 +21,13 @@ class Position(Record):
     currency: Currency
 
 
+class BalancePart(Record):
+    component: Identifier
+    kind: Literal["cash", "accrual"]
+    name: str
+    amount: Decimal
+
+
 class Snapshot(Record):
     observed_at: AwareDatetime
     currency: Currency
@@ -28,7 +36,7 @@ class Snapshot(Record):
     investments: Decimal
     # None means unavailable. An empty tuple is a confirmed empty portfolio.
     positions: tuple[Position, ...] | None = None
-
+    parts: tuple[BalancePart, ...] = ()
 
     @model_validator(mode="after")
     def check_positions(self):
@@ -50,6 +58,10 @@ class Event(Record):
     currency: Currency
     instrument: str | None = None
     quantity: Decimal | None = None
+    status: Literal["posted", "pending", "declined", "reversed"] = "posted"
+    description: str | None = None
+    category: str | None = None
+    fx_to_base: Annotated[Decimal, Field(gt=0)] | None = None
 
 
 class Batch(Record):
@@ -58,3 +70,4 @@ class Batch(Record):
     snapshot: Snapshot | None = None
     events: tuple[Event, ...] = ()
     cursor: str | None = None
+    statement_period: tuple[date, date] | None = None

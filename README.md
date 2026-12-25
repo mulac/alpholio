@@ -1,15 +1,93 @@
 # Alpholio
 
-Read-only personal finance ingestion. One sync reads one account. The Trading 212
-adapter fetches the live account summary and open positions using HTTP Basic auth.
-It does not place orders or import transaction history. The original prototype's
-trade replay, hardcoded splits and average-cost display have been retired.
-Historical returns and tax calculations are out of scope for this version.
+Alpholio imports [Monzo UK](#monzo-uk), [Interactive Brokers](#interactive-brokers)
+and [Trading 212](#trading-212) accounts into a local SQLite ledger. One command
+syncs one account. No connector places orders or initiates payments.
 
-## First run
+Use Python 3.12+ and uv. Set secrets in the local environment or a private
+`.env` file with mode 600. Keep credentials, statements, databases and OAuth
+links out of chat, GitHub and CI. The database and OAuth files are plaintext.
+Use a private directory on an encrypted device. Use a distinct, stable
+`--label` for each Monzo or IBKR account. Set `DB` to change the database path.
+Existing Alpholio snapshot databases gain the new tables and views on opening.
+The older prototype's trades and cashflows lack stable IDs. Keep a backup of
+that database and start a fresh one if migrating from the prototype.
 
-Use Python 3.12+ and uv. Start with a new database. The old trades and cashflows
-lack reliable identifiers and are not migrated. Keep any old database as a backup.
+## Monzo UK
+
+1. On Linux or macOS register a confidential client in the
+   [Monzo developer portal](https://developers.monzo.com/). Use exactly
+   `http://127.0.0.1:8765/callback` for the redirect URI.
+2. Set `MONZO_CLIENT_ID` and `MONZO_CLIENT_SECRET`. If you have multiple open UK
+   current accounts, set `MONZO_ACCOUNT_ID` using the ID from the portal's
+   accounts endpoint. Only one personal or joint GBP account is selected.
+3. Run `uv run --locked python main.py monzo --login`. Open the printed link
+   and email link on the computer running the command, approve in the Monzo app
+   and press Enter promptly. The listener binds only to loopback.
+4. Repeat with `uv run --locked python main.py monzo`. Use `--login` again after a
+   long gap, expired authorisation or failed initial import.
+
+[Monzo's API](https://docs.monzo.com/) limits full history to the first five
+minutes after authentication. Login requests history from account opening.
+Routine syncs reread 89 days to catch late changes. Reauthorise to revisit older
+corrections. The rotating token file defaults to
+`~/.local/state/alpholio/monzo.json` (mode 600). To override it set
+`MONZO_TOKEN_FILE` outside the repository. Treat tokens as sensitive even though
+Alpholio only calls read endpoints and the OAuth token endpoint.
+
+Check `current_balance_parts` for the current account and each active pot. The
+reported total already includes pots. Exclude `pot_transfer` from spending.
+`posted_events` excludes pending, reversed and declined transactions. A pending
+authorisation can change amount at settlement. Raw versions remain available
+through `run_sources`. Available cash may reflect pending authorisations.
+
+## Interactive Brokers
+
+Create a single-account [Activity Flex query](https://ibkrguides.com/brokerportal/performanceandstatements/flex.htm)
+in Client Portal. Select XML, dates `yyyyMMdd`, time `HHmmss`, semicolon
+between date and time, and no thousands separators. Set `IBKR_TIMEZONE` to
+the report's IANA time zone (default `Europe/London`). Choose a rolling
+period longer than the interval between imports and a completed reporting day.
+Use a consistent query template for backfills. Omit personal contact fields.
+
+| Section | Required output |
+| --- | --- |
+| Statement | accountId, fromDate, toDate |
+| Account Information | currency (base) |
+| Net Asset Value in Base | reportDate, cash, total, interestAccruals, dividendAccruals |
+| Open Positions | Closing summary only, reportDate, levelOfDetail, conid, position, positionValue, costBasisMoney, isin if available |
+| Trades | Executions only, levelOfDetail, transactionID or tradeID, dateTime, buySell, conid, quantity, netCash, assetCategory, symbol |
+| Cash Transactions | Detail, transactionID, dateTime, type, amount, description and conid when applicable |
+| Corporate Actions (optional) | transactionID, dateTime, conid, type, quantity |
+| Transfers (optional) | transactionID, dateTime or date, direction, conid and quantity for instruments, cashTransfer for cash |
+
+Include currency and fxRateToBase on position and transaction rows. Include
+the Open Positions, Trades and Cash Transactions sections even when empty.
+Set `IBKR_ACCOUNT_ID` to pin the expected account before the first import.
+
+- **Offline** — export the query and run
+  `uv run --locked python main.py ibkr --file /private/activity.xml`. This path
+  uses no API token. Import older periods in any order.
+- **Automatic retrieval** — enable [Flex Web Service](https://www.interactivebrokers.com/docs/web-api/flex-web-service/using-flex-web-service/generate-the-report),
+  set `IBKR_FLEX_TOKEN` and `IBKR_FLEX_QUERY_ID`, then run
+  `uv run --locked python main.py ibkr`. The client requests and polls for the
+  same XML format. No TWS session or order access is required.
+
+Compare closing NAV with the statement for the same date. Snapshots use local
+end of report day. Account cash, converted position values and accruals are
+checked against NAV. Differences, including rounding or unsupported NAV
+components, remain visible. Inspect `statement_gaps` for uncovered calendar
+dates between imported periods, which can include non-trading days. This
+check cannot establish coverage before the earliest statement or after the last.
+
+Events keep source currency, signed quantities, native amounts and reported
+FX rates. Positions use contract IDs and base-currency values. Corporate
+action rows record unit movements only. Cash is sourced from cash transactions.
+Transfers remain distinct from trades. Cross-account transfer matching,
+historical performance and tax calculations are separate concerns. Avoid
+summing funding and spending across accounts without matching internal transfers.
+
+## Trading 212
 
 1. Generate a read-only Trading 212 key for account summary and positions.
    Do not grant trading access. Keep the key and secret out of chat and git.
@@ -23,7 +101,7 @@ lack reliable identifiers and are not migrated. Keep any old database as a backu
 A nonzero exit with a reconciliation warning means the observation was saved.
 Review available cash, reserved cash, cash in pies and the sum of wallet values.
 Two sequential requests can see different prices. The summary total is authoritative.
-Never add positions to that total. Keep currencies separate until FX is implemented.
+Never add positions to that total. Keep currencies separate when combining accounts.
 An API or validation failure leaves the prior snapshot in place. Inspect sync_runs
 for failures and check observed_at before using a view.
 
@@ -43,7 +121,8 @@ Do not use SQLite floating-point SUM for financial reconciliation.
 Snapshots replace the entire current position set. Null positions mean unavailable,
 an empty list means confirmed empty. Missing snapshots leave prior observations intact.
 Identical replays reuse existing records. Conflicting identities, observations or
-events abort the batch. An explicit corrections workflow is still needed.
+events abort the batch, except for supported Monzo status and metadata changes.
+An explicit corrections workflow is still needed for restated broker reports.
 Each run links to content-addressed source payloads. The cursor moves only after
 successful ingestion. A failed run stores the error class without response details.
 
