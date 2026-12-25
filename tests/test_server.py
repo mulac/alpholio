@@ -62,7 +62,7 @@ class ServerTests(unittest.TestCase):
             port["value"] = server.server_address[1]
             started.set()
             server.timeout = 2
-            for _ in range(8):
+            for _ in range(14):
                 server.handle_request()
             server.server_close()
 
@@ -87,6 +87,17 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertIn("Alpholio", page)
             self.assertNotIn("SECRET", page)
+            conn.request("GET", "/api/overview")
+            overview = json.loads(conn.getresponse().read())
+            self.assertEqual(overview["base_currency"], "GBP")
+            conn.request("GET", "/api/providers")
+            self.assertEqual(conn.getresponse().status, 200)
+            conn.request("GET", "/api/cashflows")
+            self.assertEqual(json.loads(conn.getresponse().read())["cash_flows"], [])
+            conn.request("GET", "/api/backtest?weights=VWRL:1")
+            failed = conn.getresponse()
+            self.assertEqual(failed.status, 400)
+            self.assertIn("error", json.loads(failed.read()))
             conn.request("GET", "/missing")
             self.assertEqual(conn.getresponse().status, 404)
         finally:

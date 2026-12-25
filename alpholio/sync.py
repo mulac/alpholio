@@ -43,7 +43,7 @@ def provider_for(account, settings, *, label="default", login=False, file=None,
                                   token=token.get_secret_value() if token and not file else None,
                                   query_id=settings.ibkr_flex_query_id)
     if account in ("isa", "invest"):
-        return Trading212(account, *settings.credentials(account))
+        return Trading212(account, *settings.credentials(account), history=True)
     raise ValueError("Unknown account")
 
 

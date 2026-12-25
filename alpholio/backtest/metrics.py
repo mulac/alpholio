@@ -1,0 +1,84 @@
+"""Portfolio and cash-flow metrics using exact decimal arithmetic."""
+
+from datetime import date
+from decimal import Decimal, localcontext
+
+
+def _dec(value):
+    return value if isinstance(value, Decimal) else Decimal(str(value))
+
+
+def xirr(flows, *, guess=Decimal("0.1")):
+    """Investor-perspective XIRR. Contributions are negative; terminal value is positive."""
+    points = [(day, _dec(amount)) for day, amount in flows if _dec(amount) != 0]
+    if len(points) < 2 or not any(amount < 0 for _, amount in points) or not any(
+            amount > 0 for _, amount in points):
+        return None
+    origin = min(day for day, _ in points)
+
+    def npv(rate):
+        total = Decimal(0)
+        for day, amount in points:
+            years = Decimal((day - origin).days) / Decimal(365)
+            total += amount / ((1 + rate) ** years)
+        return total
+
+    def derivative(rate):
+        total = Decimal(0)
+        for day, amount in points:
+            years = Decimal((day - origin).days) / Decimal(365)
+            if years:
+                total -= years * amount / ((1 + rate) ** (years + 1))
+        return total
+
+    with localcontext() as ctx:
+        ctx.prec = 48
+        rate = guess
+        for _ in range(64):
+            value = npv(rate)
+            slope = derivative(rate)
+            if slope == 0:
+                break
+            nxt = rate - value / slope
+            if nxt <= Decimal("-0.999999"):
+                nxt = (rate + Decimal("-0.999999")) / 2
+            if abs(nxt - rate) < Decimal("1e-12"):
+                return +nxt
+            rate = nxt
+        if abs(npv(rate)) < Decimal("1e-8"):
+            return +rate
+    return None
+
+
+def twr(values):
+    """Chain-linked time-weighted return from (nav_before_flow, nav_after_market) pairs.
+
+    Each item is (start_value, end_value) for a subperiod that contains no external flow.
+    """
+    growth = Decimal(1)
+    for start, end in values:
+        start, end = _dec(start), _dec(end)
+        if start <= 0:
+            if end == 0:
+                continue
+            return None
+        growth *= end / start
+    return growth - 1
+
+
+def max_drawdown(series):
+    peak = None
+    worst = Decimal(0)
+    for value in series:
+        value = _dec(value)
+        if peak is None or value > peak:
+            peak = value
+        if peak and peak > 0:
+            drawdown = value / peak - 1
+            if drawdown < worst:
+                worst = drawdown
+    return worst
+
+
+def year_fraction(start: date, end: date):
+    return Decimal((end - start).days) / Decimal(365)

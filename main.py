@@ -3,6 +3,7 @@ import os
 import time
 from pathlib import Path
 
+from alpholio.backtest.cli import add_parser, run_cli
 from alpholio.config import Settings
 from alpholio.custodians.ibkr import FlexError
 from alpholio.custodians.monzo import MonzoError
@@ -39,12 +40,16 @@ def main():
     for command in (bank, broker):
         command.add_argument("--label", default="default", help="Stable local account alias")
     commands.add_parser("serve", help="Serve health probes and the read-only ledger")
+    add_parser(commands)
     args = parser.parse_args()
     os.umask(0o077)
     try:
         settings = Settings()
         if args.account == "serve":
             serve(settings)
+            return
+        if args.account == "backtest":
+            run_cli(settings, args)
             return
         prepare_storage(settings)
         provider, backfill = cli_provider(args, settings)

@@ -3,6 +3,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from alpholio.core.models import Batch
+from alpholio.flows import classify
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
@@ -77,6 +78,23 @@ CREATE VIEW IF NOT EXISTS current_balance_parts AS
 CREATE VIEW IF NOT EXISTS current_positions AS
     SELECT b.provider, b.label, b.observed_at, p.*
     FROM current_balances b JOIN positions p USING(run);
+CREATE VIEW IF NOT EXISTS provider_status AS
+    SELECT a.provider, a.label, a.external_id, a.cursor, a.last_run,
+        (SELECT finished_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+           AND r.error_type IS NULL AND r.finished_at IS NOT NULL
+         ORDER BY r.id DESC LIMIT 1) AS last_success_at,
+        (SELECT started_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_started_at,
+        (SELECT finished_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_finished_at,
+        (SELECT error_type FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_error,
+        (SELECT count(*) FROM events e WHERE e.account=a.id) AS events
+    FROM accounts a;
 """
 
 
@@ -98,10 +116,37 @@ def now():
     return utc(datetime.now(UTC))
 
 
+def migrate(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(event_details)")}
+    if "flow_type" not in columns:
+        db.execute("ALTER TABLE event_details ADD COLUMN flow_type TEXT")
+    db.execute("DROP VIEW IF EXISTS provider_status")
+    db.executescript("""
+CREATE VIEW IF NOT EXISTS provider_status AS
+    SELECT a.provider, a.label, a.external_id, a.cursor, a.last_run,
+        (SELECT finished_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+           AND r.error_type IS NULL AND r.finished_at IS NOT NULL
+         ORDER BY r.id DESC LIMIT 1) AS last_success_at,
+        (SELECT started_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_started_at,
+        (SELECT finished_at FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_finished_at,
+        (SELECT error_type FROM sync_runs r
+         WHERE r.provider=a.provider AND r.label=a.label
+         ORDER BY r.id DESC LIMIT 1) AS last_error,
+        (SELECT count(*) FROM events e WHERE e.account=a.id) AS events
+    FROM accounts a;
+""")
+
+
 def connect(path):
     db = sqlite3.connect(path)
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(SCHEMA)
+    migrate(db)
     return db
 
 
@@ -151,13 +196,21 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
             db.executemany("INSERT INTO balance_parts VALUES(?,?,?,?,?)",
                            [(run, *row) for row in parts])
 
+    seen = {}
     for event in batch.events:
+        prior = seen.get(event.external_id)
+        if prior is None:
+            seen[event.external_id] = event
+        elif prior != event:
+            raise ValueError("Conflicting event ID")
+    for event in seen.values():
         identity = (account, event.external_id)
         values = (event.kind, utc(event.occurred_at), number(event.amount), event.currency,
                   event.instrument, number(event.quantity))
         old = db.execute("SELECT kind,occurred_at,amount,currency,instrument,quantity "
                          "FROM events WHERE account=? AND external_id=?", identity).fetchone()
         details = (event.status, event.description, event.category, number(event.fx_to_base))
+        flow_type = classify(key[0], event.kind, event.amount, event.category, event.description)
         previous_details = db.execute(
             "SELECT status,description,category,fx_to_base FROM event_details "
             "WHERE account=? AND external_id=?", identity
@@ -165,6 +218,8 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
         if old is None:
             db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)", (*identity, run, *values))
         elif old == values and (previous_details or ("posted", None, None, None)) == details:
+            db.execute("UPDATE event_details SET flow_type=? WHERE account=? AND external_id=?",
+                       (flow_type, *identity))
             continue
         elif (key[0] == "monzo" and old[1] == values[1] and old[3] == values[3]
               and previous_details and (previous_details[0] == "pending"
@@ -176,8 +231,9 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
                        (run, *values, *identity))
         else:
             raise ValueError("Conflicting event ID")
-        db.execute("INSERT OR REPLACE INTO event_details VALUES(?,?,?,?,?,?)",
-                   (*identity, *details))
+        db.execute("INSERT OR REPLACE INTO event_details(account,external_id,status,description,"
+                   "category,fx_to_base,flow_type) VALUES(?,?,?,?,?,?,?)",
+                   (*identity, *details, flow_type))
 
     db.execute("UPDATE accounts SET cursor=?,last_run=? WHERE id=?", (batch.cursor, run, account))
     db.execute("UPDATE sync_runs SET account=?,finished_at=? WHERE id=?", (account, now(), run))

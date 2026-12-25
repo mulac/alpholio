@@ -1,0 +1,157 @@
+"""Read-only queries over the unified SQLite cash-flow ledger."""
+
+from collections import defaultdict
+from datetime import datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from alpholio.database import number
+from alpholio.flows import BASE, classify, signed_external, to_base
+
+LONDON = ZoneInfo("Europe/London")
+
+
+def _rows(db, sql, params=()):
+    db.row_factory = None
+    return db.execute(sql, params).fetchall()
+
+
+def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE):
+    sql = """
+        SELECT a.provider, a.label, e.external_id, e.kind, e.occurred_at, e.amount,
+               e.currency, e.instrument, e.quantity, d.status, d.description,
+               d.category, d.fx_to_base, d.flow_type
+        FROM events e
+        JOIN accounts a ON a.id=e.account
+        LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
+    """
+    clauses, params = [], []
+    if posted_only:
+        clauses.append("coalesce(d.status,'posted')='posted'")
+    if provider:
+        clauses.append("a.provider=?")
+        params.append(provider)
+    if label:
+        clauses.append("a.label=?")
+        params.append(label)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY e.occurred_at, a.provider, a.label, e.external_id"
+    flows = []
+    for row in _rows(db, sql, params):
+        (prov, acct, external_id, kind, occurred_at, amount, currency, instrument,
+         quantity, status, description, category, fx_to_base, stored_type) = row
+        flow_type = stored_type or classify(prov, kind, amount, category, description)
+        amount_d = Decimal(amount)
+        fx = Decimal(fx_to_base) if fx_to_base else None
+        amount_base = to_base(amount_d, currency, fx, base=base)
+        flows.append(dict(
+            provider=prov, label=acct, external_id=external_id, kind=kind,
+            flow_type=flow_type, occurred_at=occurred_at, amount=amount,
+            currency=currency, fx_to_base=fx_to_base or ("1" if currency == base else None),
+            amount_base=None if amount_base is None else number(amount_base),
+            instrument=instrument, quantity=quantity, status=status or "posted",
+            description=description, category=category,
+            external_base=None if amount_base is None else number(signed_external(flow_type, amount_base)),
+        ))
+    return flows
+
+
+def breakdown(flows, *, grain="month"):
+    buckets = defaultdict(lambda: defaultdict(lambda: Decimal(0)))
+    for flow in flows:
+        if flow["amount_base"] is None:
+            continue
+        stamp = datetime.fromisoformat(flow["occurred_at"]).astimezone(LONDON)
+        key = stamp.strftime("%Y-%m") if grain == "month" else stamp.strftime("%Y")
+        buckets[key][flow["flow_type"]] += Decimal(flow["amount_base"])
+        buckets[key]["net"] += Decimal(flow["amount_base"])
+    return {period: {kind: number(amount) for kind, amount in sorted(values.items())}
+            for period, values in sorted(buckets.items())}
+
+
+def provider_health(db, configured=()):
+    accounts = { (row[0], row[1]): row for row in _rows(db, """
+        SELECT provider, label, external_id, cursor, last_success_at, last_started_at,
+               last_finished_at, last_error, events
+        FROM provider_status
+    """) }
+    latest_failed = _rows(db, """
+        SELECT provider, label, started_at, finished_at, error_type
+        FROM sync_runs
+        WHERE id IN (SELECT max(id) FROM sync_runs GROUP BY provider, label)
+    """)
+    health = []
+    seen = set()
+    for provider, label, started, finished, error in latest_failed:
+        seen.add((provider, label))
+        stored = accounts.get((provider, label))
+        health.append(dict(
+            provider=provider, label=label,
+            external_id=stored[2] if stored else None,
+            last_success_at=stored[4] if stored else None,
+            last_started_at=started, last_finished_at=finished,
+            last_error=error, events=stored[8] if stored else 0,
+            status="error" if error else "ok",
+        ))
+    for key, stored in accounts.items():
+        if key in seen:
+            continue
+        health.append(dict(
+            provider=stored[0], label=stored[1], external_id=stored[2],
+            last_success_at=stored[4], last_started_at=stored[5],
+            last_finished_at=stored[6], last_error=stored[7], events=stored[8],
+            status="error" if stored[7] else "ok",
+        ))
+    labels = {"isa": ("trading212", "isa"), "invest": ("trading212", "invest"),
+              "monzo": ("monzo", None), "ibkr": ("ibkr", None)}
+    present = {(item["provider"], item["label"]) for item in health}
+    providers_present = {item["provider"] for item in health}
+    for name in configured:
+        provider, label = labels.get(name, (name, name))
+        if label is None:
+            if provider in providers_present:
+                continue
+            label = "default"
+        if (provider, label) not in present:
+            health.append(dict(
+                provider=provider, label=label, external_id=None,
+                last_success_at=None, last_started_at=None, last_finished_at=None,
+                last_error=None, events=0, status="pending",
+            ))
+    health.sort(key=lambda item: (item["provider"], item["label"]))
+    return health
+
+
+def overview(db, configured=()):
+    accounts = [dict(provider=row[0], label=row[1], observed_at=row[2], currency=row[3],
+                     total=row[4], cash=row[5], investments=row[6], positions=row[7])
+                for row in _rows(db, """
+                    SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash,
+                           s.investments, (SELECT count(*) FROM positions p WHERE p.run=s.run)
+                    FROM accounts a LEFT JOIN snapshots s ON s.account=a.id AND s.observed_at=(
+                        SELECT max(observed_at) FROM snapshots WHERE account=a.id)
+                    ORDER BY a.provider, a.label
+                """)]
+    flows = cash_flows(db)
+    net = Decimal(0)
+    missing_fx = 0
+    by_type = defaultdict(lambda: Decimal(0))
+    for flow in flows:
+        if flow["amount_base"] is None:
+            missing_fx += 1
+            continue
+        by_type[flow["flow_type"]] += Decimal(flow["amount_base"])
+        if flow["external_base"] is not None:
+            net += Decimal(flow["external_base"])
+    return dict(
+        base_currency=BASE,
+        accounts=accounts,
+        providers=provider_health(db, configured),
+        cash_flows=len(flows),
+        missing_fx=missing_fx,
+        net_external=number(net),
+        by_type={kind: number(amount) for kind, amount in sorted(by_type.items())},
+        monthly=breakdown(flows, grain="month"),
+        annual=breakdown(flows, grain="year"),
+    )
