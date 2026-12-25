@@ -1,7 +1,6 @@
 name: Container image
 on:
   push:
-    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened]
 permissions:
