@@ -45,7 +45,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertIn("default: false", text)
         self.assertIn("github.triggering_actor == 'mulac'", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
-        self.assertIn("ref: a6573deb859f703cf16d4a4d8f275b029c34c198", text)
+        self.assertIn("ref: 4003d5ff90e5f6a6c4737bd484d8bb73576db370", text)
         self.assertIn("if: inputs.export && hashFiles('share-replay.p7m')", text)
         self.assertIn("retention-days: 1", text)
         self.assertEqual([line.strip() for line in text.splitlines() if "path:" in line],

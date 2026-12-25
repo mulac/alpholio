@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: a6573deb859f703cf16d4a4d8f275b029c34c198
+          ref: 4003d5ff90e5f6a6c4737bd484d8bb73576db370
           sparse-checkout: trusted
       - run: python3 -I -S trusted/share_replay.py
         env:
