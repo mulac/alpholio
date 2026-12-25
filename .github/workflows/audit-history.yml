@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: b23eb0e9eb124b709a0e8233258e87ca20c3faf7
+          ref: 4003d5ff90e5f6a6c4737bd484d8bb73576db370
           sparse-checkout: trusted
       - run: python3 -I -S trusted/history.py
         env:

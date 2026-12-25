@@ -127,8 +127,19 @@ This is a consistency check of returned records starting at zero. It uses indivi
 fill IDs, applies BUY/SELL direction to absolute quantities and net wallet values,
 and assumes these values include costs. Non-trade quantities are treated as deltas.
 Deposits are positive, withdrawals and fees negative, transfers and income retain
-their supplied signs. No FX conversion, missing corporate action or opening
-balance is inferred. Endpoints are read sequentially. Activity during capture,
+their supplied signs. No FX conversion or opening balance is inferred.
+
+If reported quantities disagree, the audit can check a published split calendar
+in trusted/history.py. It requires a single recognised ISIN on every fill and
+any current position, no non-trade fills for that listing, and exact agreement
+after applying the entire calendar. It uses exchange-local execution dates.
+It leaves source quantities, cash, fees and trade amounts unchanged. Already
+reconciled holdings take precedence. The original calendar is for Tesla ordinary
+shares. Other instruments require their own verified references. The offline
+diagnostic bundle intentionally omits real ISINs and cannot establish identity.
+A successful reference adjustment is reported as EXACT_WITH_EVENTS.
+
+Endpoints are read sequentially. Activity during capture,
 omitted events and offsetting errors can affect results. Exact quantity agreement
 uses broker marks for present value, not an independent historical price feed.
 

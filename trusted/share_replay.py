@@ -78,8 +78,7 @@ def capture(orders, positions):
             raise ValueError
         records[fid] = stamp, symbol, row
 
-    affected = sorted(s for s in set(ledger.units) | set(observed)
-                      if ledger.units.get(s, 0) != observed.get(s, 0))
+    affected = sorted(ledger.unmatched(positions))
     wanted = set(affected)
     instruments = [
         {"listing": listings[s], "security": identities.get(s),
