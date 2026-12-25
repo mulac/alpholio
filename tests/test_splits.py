@@ -3,7 +3,7 @@ from decimal import Decimal as D
 import unittest
 
 from trusted.export_flows import export
-from trusted.history import Ledger, split_quantity
+from trusted.history import Ledger
 from trusted.share_replay import capture
 
 ISIN = "US88160R1014"
@@ -42,8 +42,8 @@ class SplitTests(unittest.TestCase):
         for row in reversed(self.orders * 2):
             self.book.add("orders", row)
         self.assertEqual(self.book.units["SAMPLE"], 1)
-        self.assertEqual(self.book.split_units["SAMPLE"], 20)
         self.assertEqual(self.book.reconcile(self.summary, held(20)), ("EXACT_WITH_EVENTS", "EXACT"))
+        self.assertEqual([a.ratio for a in self.book.resolution.applied], [5, 3])
         self.assertEqual(self.book.reconcile(self.summary, held(1)), ("EXACT", "EXACT"))
         self.assertEqual(self.book.reconcile(self.summary, held("20.000001")), ("GAP", "EXACT"))
         data = export(self.book, self.summary, held(20), "EXACT_EXACT", "SAMPLE", date.today())
@@ -67,5 +67,10 @@ class SplitTests(unittest.TestCase):
         self.assertTrue(capture(rows, held(20))["fills"])
 
     def test_exchange_date(self):
-        self.assertEqual(split_quantity(ISIN, "2022-08-25T00:01:00Z", D(1)), 3)
-        self.assertEqual(split_quantity(ISIN, "2022-08-25T14:00:00Z", D(1)), 1)
+        for timestamp, target in [("2022-08-25T00:01:00Z", 3), ("2022-08-25T14:00:00Z", 1)]:
+            order = trade(1, "2022-08-25", 1, 1)
+            order["fill"]["filledAt"] = timestamp
+            book = Ledger("GBP")
+            book.add("orders", order)
+            self.assertFalse(book.unmatched(held(target)))
+            self.assertTrue(book.unmatched(held(4)))

@@ -129,15 +129,73 @@ and assumes these values include costs. Non-trade quantities are treated as delt
 Deposits are positive, withdrawals and fees negative, transfers and income retain
 their supplied signs. No FX conversion or opening balance is inferred.
 
-If reported quantities disagree, the audit can check a published split calendar
-in trusted/history.py. It requires a single recognised ISIN on every fill and
-any current position, no non-trade fills for that listing, and exact agreement
-after applying the entire calendar. It uses exchange-local execution dates.
-It leaves source quantities, cash, fees and trade amounts unchanged. Already
-reconciled holdings take precedence. The original calendar is for Tesla ordinary
-shares. Other instruments require their own verified references. The offline
-diagnostic bundle intentionally omits real ISINs and cannot establish identity.
-A successful reference adjustment is reported as EXACT_WITH_EVENTS.
+### Corporate actions
+
+The ledger compares reported holdings with signed fills before using reference
+data. When these disagree it replays the connected securities together from
+zero. Events take effect before trading on their local effective date.
+Ratios use exact fractions. A same-date broker split or stock dividend supplies
+the quantity delta for that event, so the reference ratio is not added again.
+A different split on a later date can still be reconciled. The resolver accepts
+a reference adjustment only if every resulting share balance matches exactly.
+Inspect `ledger.resolution.applied` locally for the event IDs and sources.
+Booked cash and raw fills never change.
+
+The bundled [catalog](trusted/actions.json) contains four issuer-sourced events
+for two securities. It is a small offline baseline. Without a wider data feed,
+other instruments rely on broker records or imported events. Neither the broker
+nor the reference feed guarantees complete history.
+
+**Automatic US refresh.** For an Alpaca market-data account with access to
+[corporate actions](https://docs.alpaca.markets/us/reference/corporateactions-1),
+configure dedicated credentials as ALPHOLIO_DATA_KEY_ID and
+ALPHOLIO_DATA_SECRET_KEY in Actions. Use paper or data-only credentials. Do
+not put a live trading key in this repository. On each new history audit or
+share diagnostic, a separate step downloads market-wide US events using
+process dates from 2013 through today. It sends no holdings or brokerage
+credentials. With both secrets absent it announces bundled-only mode. An
+incomplete configuration or failed refresh stops the job before the broker
+step. Existing runs remain pinned to their original code. No scheduled job
+or third-party subscription is created.
+
+**Local use.** Supply APCA_API_KEY_ID and APCA_API_SECRET_KEY in a separate
+market-data environment. In a trusted checkout run
+
+```sh
+python3 -I -S trusted/refresh_actions.py data/actions.json --start 2013-01-01
+```
+
+Set `ALPHOLIO_ACTIONS` to the absolute path of that file in the broker
+environment before running history.py, share_replay.py or export_flows.py.
+The refresh reads all pages and validates the snapshot before replacing
+the active file. Local revisions are retained alongside it with a content
+digest. Point ALPHOLIO_ACTIONS at a revision and retain the same source
+commit to reproduce the reference inputs. The GitHub runner's copy is
+ephemeral. Refresh before each local audit. Events are filtered by effective
+date as of the snapshot. There is no historical publication-time model.
+
+**Other exchanges.** The same setting accepts a reviewed version-1 JSON
+catalog following trusted/actions.json. Supply the ISIN, exchange timezone,
+effective date, unique ID, source and old/new share counts. A target ISIN
+defaults to the source. Same-event duplicates collapse across sources.
+Conflicting IDs fail validation and ambiguous same-day actions block inference.
+
+| Kind | Effect on shares |
+|---|---|
+| split | Exchange old shares for new shares, including reverse splits |
+| stock_dividend | Use the total post-event ratio, such as 105 for 100 |
+| rename | Convert 1 for 1, with a dated identity or listing change |
+| merger | Convert the original holding to the acquiring security |
+| spin_off | Keep the parent and credit the new security |
+
+The adapter uses the provider's ex-date for splits and distributions, effective
+date for stock mergers and processing date for name changes. It uses explicit
+ISINs or US identifiers derived from CUSIPs. Listings without usable identity,
+ambiguous quotes and unpaired broker movements can remain unresolved.
+No inferred rounding, cash in lieu, withholding, mixed cash-and-stock deals,
+rights elections or cost-basis allocation. Those require broker evidence.
+Cash dividends continue to use actual broker payments. Linked holdings block
+single-ticker counterfactuals until a combined flow history is available.
 
 Endpoints are read sequentially. Activity during capture,
 omitted events and offsetting errors can affect results. Exact quantity agreement
