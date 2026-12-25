@@ -39,9 +39,41 @@ CREATE TABLE IF NOT EXISTS events(
     currency TEXT NOT NULL, instrument TEXT, quantity TEXT,
     PRIMARY KEY(account, external_id)
 );
+CREATE TABLE IF NOT EXISTS statement_periods(
+    run INTEGER PRIMARY KEY REFERENCES sync_runs, account INTEGER NOT NULL REFERENCES accounts,
+    start_date TEXT NOT NULL, end_date TEXT NOT NULL, CHECK(start_date<=end_date)
+);
+CREATE VIEW IF NOT EXISTS statement_gaps AS
+    WITH periods AS (
+        SELECT account,start_date,
+            max(end_date) OVER (PARTITION BY account ORDER BY start_date,end_date,run
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
+        FROM statement_periods
+    )
+    SELECT a.provider,a.label,date(prior_end,'+1 day') AS missing_from,
+           date(start_date,'-1 day') AS missing_to
+    FROM periods p JOIN accounts a ON p.account=a.id
+    WHERE start_date>date(prior_end,'+1 day');
+CREATE TABLE IF NOT EXISTS balance_parts(
+    run INTEGER REFERENCES snapshots, component TEXT, kind TEXT NOT NULL,
+    name TEXT NOT NULL, amount TEXT NOT NULL, PRIMARY KEY(run,component)
+);
+CREATE TABLE IF NOT EXISTS event_details(
+    account INTEGER, external_id TEXT, status TEXT NOT NULL, description TEXT,
+    category TEXT, fx_to_base TEXT, PRIMARY KEY(account,external_id),
+    FOREIGN KEY(account,external_id) REFERENCES events(account,external_id)
+);
+CREATE VIEW IF NOT EXISTS posted_events AS
+    SELECT a.provider, a.label, e.*, d.description, d.category, d.fx_to_base
+    FROM events e JOIN accounts a ON a.id=e.account
+    LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
+    WHERE coalesce(d.status,'posted')='posted';
 CREATE VIEW IF NOT EXISTS current_balances AS
     SELECT a.provider, a.label, s.* FROM snapshots s JOIN accounts a ON a.id=s.account
     WHERE s.observed_at=(SELECT MAX(observed_at) FROM snapshots WHERE account=s.account);
+CREATE VIEW IF NOT EXISTS current_balance_parts AS
+    SELECT b.provider, b.label, b.observed_at, b.currency, p.*
+    FROM current_balances b JOIN balance_parts p USING(run);
 CREATE VIEW IF NOT EXISTS current_positions AS
     SELECT b.provider, b.label, b.observed_at, p.*
     FROM current_balances b JOIN positions p USING(run);
@@ -88,6 +120,11 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
         db.execute("INSERT OR IGNORE INTO source_records VALUES(?,?)", (digest, payload))
         db.execute("INSERT INTO run_sources VALUES(?,?,?)", (run, name, digest))
 
+    if batch.statement_period:
+        start, end = batch.statement_period
+        db.execute("INSERT INTO statement_periods VALUES(?,?,?,?)",
+                   (run, account, start.isoformat(), end.isoformat()))
+
     if s := batch.snapshot:
         stamp = utc(s.observed_at)
         # A timestamp identifies a single observation. Reject conflicting replays.
@@ -96,17 +133,23 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
         rows = sorted((p.instrument, p.isin, number(p.quantity), number(p.value),
                        number(p.cost), p.currency)
                       for p in s.positions or ())
+        parts = sorted((p.component, p.kind, p.name, number(p.amount)) for p in s.parts)
         old = db.execute("SELECT run,currency,total,cash,investments,has_positions "
                          "FROM snapshots WHERE account=? AND observed_at=?", (account, stamp)).fetchone()
         if old:
             stored = db.execute("SELECT instrument,isin,quantity,value,cost,currency "
                                 "FROM positions WHERE run=? ORDER BY instrument", (old[0],)).fetchall()
-            if old[1:] != values or stored != rows:
+            previous_parts = db.execute("SELECT component,kind,name,amount FROM balance_parts "
+                                        "WHERE run=? ORDER BY component", (old[0],)).fetchall()
+            if old[1:] != values or stored != rows or parts != previous_parts:
                 raise ValueError("Conflicting snapshot")
         else:
             db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?)", (run, account, stamp, *values))
             db.executemany("INSERT INTO positions VALUES(?,?,?,?,?,?,?)",
                            [(run, *row) for row in rows])
+
+            db.executemany("INSERT INTO balance_parts VALUES(?,?,?,?,?)",
+                           [(run, *row) for row in parts])
 
     for event in batch.events:
         identity = (account, event.external_id)
@@ -114,10 +157,27 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
                   event.instrument, number(event.quantity))
         old = db.execute("SELECT kind,occurred_at,amount,currency,instrument,quantity "
                          "FROM events WHERE account=? AND external_id=?", identity).fetchone()
+        details = (event.status, event.description, event.category, number(event.fx_to_base))
+        previous_details = db.execute(
+            "SELECT status,description,category,fx_to_base FROM event_details "
+            "WHERE account=? AND external_id=?", identity
+        ).fetchone()
         if old is None:
             db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)", (*identity, run, *values))
-        elif old != values:
+        elif old == values and (previous_details or ("posted", None, None, None)) == details:
+            continue
+        elif (key[0] == "monzo" and old[1] == values[1] and old[3] == values[3]
+              and previous_details and (previous_details[0] == "pending"
+                  or (previous_details[0] == "posted" and event.status == "reversed")
+                  or (old == values and previous_details[0] == event.status))):
+            # Monzo updates authorisations in place. Earlier provider responses stay immutable.
+            db.execute("UPDATE events SET run=?,kind=?,occurred_at=?,amount=?,currency=?,"
+                       "instrument=?,quantity=? WHERE account=? AND external_id=?",
+                       (run, *values, *identity))
+        else:
             raise ValueError("Conflicting event ID")
+        db.execute("INSERT OR REPLACE INTO event_details VALUES(?,?,?,?,?,?)",
+                   (*identity, *details))
 
     db.execute("UPDATE accounts SET cursor=?,last_run=? WHERE id=?", (batch.cursor, run, account))
     db.execute("UPDATE sync_runs SET account=?,finished_at=? WHERE id=?", (account, now(), run))
