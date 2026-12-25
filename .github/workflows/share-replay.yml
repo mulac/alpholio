@@ -1,0 +1,36 @@
+name: Diagnose Trading 212 share gaps
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        type: choice
+        options: [ISA, INVEST]
+        required: true
+      export:
+        description: Encrypt affected dates and quantities for this ChatGPT workspace (public ciphertext, 1 day)
+        type: boolean
+        default: false
+
+permissions: {}
+jobs:
+  diagnose:
+    if: github.repository == 'mulac/alpholio' && github.actor == 'mulac' && github.triggering_actor == 'mulac' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: a6573deb859f703cf16d4a4d8f275b029c34c198
+          sparse-checkout: trusted
+      - run: python3 -I -S trusted/share_replay.py
+        env:
+          EXPORT_REPLAY: ${{ inputs.export }}
+          KEY: ${{ secrets[format('TRADING212_{0}_API_KEY', inputs.account)] }}
+          SECRET: ${{ secrets[format('TRADING212_{0}_SECRET_KEY', inputs.account)] }}
+      - if: inputs.export && hashFiles('share-replay.p7m') != ''
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: share-replay-${{ github.run_attempt }}
+          path: share-replay.p7m
+          retention-days: 1

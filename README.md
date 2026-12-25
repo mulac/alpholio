@@ -168,3 +168,59 @@ net buy or sale. Fractional units are allowed. A withdrawal the alternative cann
 fund stops the run. The comparison reports terminal wealth, not tax basis or IRR.
 Only use the export for a reconciled single-currency history with known coverage.
 In-kind transfers and unsupported corporate actions require additional valuation.
+
+## Diagnose share gaps without publishing the ledger
+
+Run **Diagnose Trading 212 share gaps** on main as the repository owner.
+This optional observer requests only orders and open positions. It neither
+changes account data nor relaxes the strict audit. A successful diagnostic
+job means the analysis completed. Look for ALPHOLIO_REPLAY_V1 EXACT or GAP
+in its output. The public flags summarise all affected instruments.
+
+| Flag | What to investigate |
+| --- | --- |
+| ORDER_TOTAL | Absolute fill quantities disagree with a reported order total |
+| OFFSET_SAME_SECURITY | Opposite residuals cancel across listings linked by an ISIN |
+| IDENTITY_CHANGE | More than one ISIN appears for the same listing |
+| SPLIT_PATTERN | One common forward or reverse split at a day boundary could explain the residual |
+| MICRO_RESIDUAL | A nonzero discrepancy is at most one millionth of a share |
+| NEGATIVE_PREFIX | At some point the reconstructed quantity went below zero |
+| NON_TRADE or TRADES_ALONE | Review corporate actions, especially where dropping them gives a match |
+| NO_FILLS or NO_OPEN_POSITION | An open position lacks fills, or history leaves units in a closed listing |
+| UNCLASSIFIED | None of the above patterns matched |
+
+Flags are leads. A numerical pattern cannot verify an event, and fills tied on
+execution time can arrive out of order. Compare to broker statements before
+making adjustments. No hypothesis is applied automatically.
+
+### Optional encrypted export
+
+Leave the checkbox off for flags only. Enabling it explicitly shares the
+mismatching histories with the temporary workspace holding the recipient key.
+Only mismatched listings are included. The bundle retains trade dates (London),
+chronological order, sides, event types, exact fill and order quantities, current
+share counts, and random within-export labels linking fills, orders, listings and
+securities. It excludes real ticker names, ISINs, broker IDs, prices, cash and
+credentials. These records are pseudonymous and remain sensitive.
+
+Only if requested and gaps exist, the collector pads the replay to 4 MiB and
+uses OpenSSL CMS (AES-256-GCM, RSA-OAEP) to seal it in memory. The public
+GitHub artifact contains ciphertext only. Anyone with read access can copy it.
+Retention is one day and does not revoke downloaded copies. The public certificate
+is temporary and specific to this workspace. The private key is never in GitHub.
+Export stops one day before the certificate expires (7 January 2027 UTC).
+If the workspace key is lost, the bundle cannot be recovered. Future recipients
+need a new reviewed certificate and pin. Keep the pinned commit reachable.
+
+After verifying the repo, workflow, actor, commit and run, extract only
+share-replay.p7m from that run's ZIP in a private directory. Never process
+unsolicited archives. The recipient can inspect aggregate flags offline:
+
+```sh
+python3 -I -S trusted/inspect_replay.py /private/share-replay.p7m --key /private/replay.key
+```
+
+For further local investigation, replay_io.unseal returns the bundle in memory.
+replay_analysis.analyse computes exact observed-minus-reconstructed residuals
+by random listing label. Run only reviewed analysis locally. Do not put the
+private key, decrypted records or actual residuals in CI, issues or PRs.
