@@ -23,3 +23,9 @@ responses/
 *.jsonl
 *.csv
 data/
+
+# Never version account replays or local recipient keys
+.alpholio-private/
+*.replay.json
+*.p7m
+*.key

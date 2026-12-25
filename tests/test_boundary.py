@@ -38,3 +38,17 @@ class BoundaryTests(unittest.TestCase):
         self.assertIn("ref: 4de60f1b1a74e52b4d163cc8332debf4028deea5", live)
         self.assertEqual([line.strip() for line in live.splitlines() if "- run:" in line],
                          ["- run: python3 -I -S trusted/collect.py"])
+
+    def test_replay_is_opt_in_and_pinned(self):
+        text = Path(".github/workflows/share-replay.yml").read_text()
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn("default: false", text)
+        self.assertIn("github.triggering_actor == 'mulac'", text)
+        self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn("ref: a6573deb859f703cf16d4a4d8f275b029c34c198", text)
+        self.assertIn("if: inputs.export && hashFiles('share-replay.p7m')", text)
+        self.assertIn("retention-days: 1", text)
+        self.assertEqual([line.strip() for line in text.splitlines() if "path:" in line],
+                         ["path: share-replay.p7m"])
+        self.assertEqual([line.strip() for line in text.splitlines() if "- run:" in line],
+                         ["- run: python3 -I -S trusted/share_replay.py"])
