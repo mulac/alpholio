@@ -126,6 +126,31 @@ An explicit corrections workflow is still needed for restated broker reports.
 Each run links to content-addressed source payloads. The cursor moves only after
 successful ingestion. A failed run stores the error class without response details.
 
+## Container
+
+The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
+listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
+`GET /` and `GET /api/status` show the current ledger. Keep the service on the
+tailnet. Do not publish the volume, token file or status page.
+
+Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
+`isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
+automatic sync). Provider secrets stay in the environment. Mount a writable
+volume at `/data`. For Monzo, authorise on a trusted computer, then copy the
+mode-600 token file onto the volume. `MONZO_TOKEN_SEED` can point at a
+read-only Secret mount used only when `/data/monzo.json` is absent. The
+rotating token must remain writable.
+
+```sh
+docker build -t alpholio .
+docker run --rm -p 8080:8080 -v alpholio-data:/data \
+  -e TRADING212_ISA_API_KEY -e TRADING212_ISA_SECRET_KEY \
+  -e SYNC_ACCOUNTS=isa -e SYNC_INTERVAL=3600 alpholio
+```
+
+GitHub Actions publishes `ghcr.io/mulac/alpholio:sha-<commit>` for `linux/amd64`
+and `linux/arm64` on `main`. Pin the digest in the cluster manifests.
+
 ## Offline checks
 
 ```sh

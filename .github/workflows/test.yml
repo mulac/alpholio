@@ -14,5 +14,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: pipx install uv==0.8.22
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.8.22"
+          enable-cache: true
       - run: uv run --locked --no-dev python -m unittest discover -s tests
