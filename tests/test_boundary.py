@@ -45,10 +45,21 @@ class BoundaryTests(unittest.TestCase):
         self.assertIn("default: false", text)
         self.assertIn("github.triggering_actor == 'mulac'", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
-        self.assertIn("ref: 4003d5ff90e5f6a6c4737bd484d8bb73576db370", text)
+        self.assertIn("ref: 145cdfb5c142e06a4a5d8f3526a691fff9fc7f44", text)
         self.assertIn("if: inputs.export && hashFiles('share-replay.p7m')", text)
         self.assertIn("retention-days: 1", text)
         self.assertEqual([line.strip() for line in text.splitlines() if "path:" in line],
                          ["path: share-replay.p7m"])
         self.assertEqual([line.strip() for line in text.splitlines() if "- run:" in line],
-                         ["- run: python3 -I -S trusted/share_replay.py"])
+                         ["- run: python3 -I -S trusted/refresh_actions.py data/actions.json --optional",
+                          "- run: python3 -I -S trusted/share_replay.py"])
+
+    def test_separate_feed_and_broker_steps(self):
+        for name in ("share-replay", "audit-history"):
+            text = Path(".github/workflows/" + name + ".yml").read_text()
+            _, feed, broker = text.split("- run:")
+            self.assertIn("ALPHOLIO_DATA_KEY_ID", feed)
+            self.assertNotIn("TRADING212", feed)
+            self.assertIn("TRADING212", broker)
+            self.assertNotIn("ALPHOLIO_DATA", broker)
+            self.assertIn("ref: 145cdfb5c142e06a4a5d8f3526a691fff9fc7f44", text)

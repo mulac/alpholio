@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "id": "issuer:US88160R1014:2020-08-31", "kind": "split",
+      "isin": "US88160R1014", "effective": "2020-08-31", "zone": "America/New_York",
+      "old": 1, "new": 5,
+      "source": "https://ir.tesla.com/press-release/tesla-announces-five-one-stock-split"
+    },
+    {
+      "id": "issuer:US88160R1014:2022-08-25", "kind": "split",
+      "isin": "US88160R1014", "effective": "2022-08-25", "zone": "America/New_York",
+      "old": 1, "new": 3,
+      "source": "https://www.sec.gov/Archives/edgar/data/1318605/000156459022028207/tsla-ex991_6.htm"
+    },
+    {
+      "id": "issuer:US67066G1040:2021-07-20", "kind": "split",
+      "isin": "US67066G1040", "effective": "2021-07-20", "zone": "America/New_York",
+      "old": 1, "new": 4,
+      "source": "https://nvidianews.nvidia.com/news/nvidia-announces-four-for-one-stock-split-pending-stockholder-approval-at-annual-meeting-set-for-june-3"
+    },
+    {
+      "id": "issuer:US67066G1040:2024-06-10", "kind": "split",
+      "isin": "US67066G1040", "effective": "2024-06-10", "zone": "America/New_York",
+      "old": 1, "new": 10,
+      "source": "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-first-quarter-fiscal-2025"
+    }
+  ]
+}

@@ -6,7 +6,8 @@ import os
 import sys
 import time
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import datetime, timezone
+from fractions import Fraction
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,9 +15,10 @@ from zoneinfo import ZoneInfo
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import actions
     import collect
 else:
-    from trusted import collect
+    from trusted import actions, collect
 
 D = Decimal
 number = collect.number
@@ -74,46 +76,23 @@ def ticker(order):
     return symbol
 
 
-# First session trading on the new basis, in the listing's exchange timezone.
-# https://ir.tesla.com/press-release/tesla-announces-five-one-stock-split
-# https://www.sec.gov/Archives/edgar/data/1318605/000156459022028207/tsla-ex991_6.htm
-SPLITS = {
-    "US88160R1014": ("America/New_York", (
-        (date(2020, 8, 31), 5),
-        (date(2022, 8, 25), 3),
-    )),
-}
-
-
 def isin(row):
     return (row.get("instrument") or {}).get("isin")
 
 
-def split_quantity(security, timestamp, signed_units):
-    """Express a historical execution in current units. Never adjust cash."""
-    timezone, events = SPLITS[security]
-    stamp = datetime.fromisoformat(timestamp)
-    if stamp.tzinfo is None:
-        raise ValueError("Missing execution offset")
-    session = stamp.astimezone(ZoneInfo(timezone)).date()
-    for effective, factor in events:
-        if session < effective:
-            signed_units *= factor
-    return signed_units
-
-
 class Ledger:
-    def __init__(self, currency):
+    def __init__(self, currency, *, catalog=None, as_of=None):
         self.currency = currency
         self.units = defaultdict(Decimal)
         self.trades = defaultdict(Decimal)
-        self.split_units = defaultdict(Decimal)
-        self.identifiers = defaultdict(set)
+        self.catalog = catalog if catalog is not None else actions.Catalog.load(os.getenv("ALPHOLIO_ACTIONS"))
+        self.as_of = as_of
+        self.movements = []
+        self.resolution = None
         self.cash = D(0)
         self.external = defaultdict(Decimal)
         self.sleeves = defaultdict(lambda: defaultdict(Decimal))
         self.seen = {}
-        self.unsupported = set()
         self.cash_ready = True
 
     def add(self, feed, item):
@@ -125,7 +104,7 @@ class Ledger:
                     return
                 raise ValueError
             identity = fill["id"]
-            record = (order["id"], ticker(order), order["side"], fill)
+            record = (order["id"], ticker(order), order["side"], fill, isin(order))
         else:
             identity = item["reference"]
             record = item
@@ -143,13 +122,11 @@ class Ledger:
             qty = sign * abs(number(fill["quantity"]))
             self.units[symbol] += qty
             security = isin(order)
-            self.identifiers[symbol].add(security)
+            self.movements.append(actions.Movement(
+                symbol, security, datetime.fromisoformat(fill["filledAt"]), Fraction(qty), fill["type"]
+            ))
             if fill["type"] == "TRADE":
                 self.trades[symbol] += qty
-                if security in SPLITS:
-                    self.split_units[symbol] += split_quantity(security, fill["filledAt"], qty)
-            else:
-                self.unsupported.add(symbol)
             wallet = fill.get("walletImpact") or {}
             if wallet.get("currency") != self.currency or wallet.get("netValue") is None:
                 self.cash_ready = False
@@ -177,26 +154,13 @@ class Ledger:
         self.cash += amount
 
     def unmatched(self, positions):
-        """Prefer explicit events. Apply the full published calendar only on exact agreement."""
-        actual = {ticker(p): number(p["quantity"]) for p in positions}
+        actual = {ticker(p): (isin(p), number(p["quantity"])) for p in positions}
         if len(actual) != len(positions):
             raise ValueError("Duplicate position")
-        ids = {ticker(p): isin(p) for p in positions}
-        gaps = set()
-        for symbol in set(self.units) | set(actual):
-            expected = actual.get(symbol, 0)
-            if self.units.get(symbol, 0) == expected:
-                continue
-            # A reported corporate action may already encode the change.
-            # Require a single verified identity across all fills and any open position.
-            securities = self.identifiers.get(symbol, set())
-            if (symbol not in self.unsupported and symbol in self.split_units
-                    and len(securities) == 1 and securities <= SPLITS.keys()
-                    and (symbol not in ids or ids[symbol] in securities)
-                    and self.split_units[symbol] == expected):
-                continue
-            gaps.add(symbol)
-        return gaps
+        self.resolution = actions.resolve(
+            self.catalog, self.movements, actual, self.as_of or datetime.now(timezone.utc)
+        )
+        return self.resolution.gaps
 
     def reconcile(self, summary, positions):
         actual = {ticker(p): number(p["quantity"]) for p in positions}
@@ -209,7 +173,7 @@ class Ledger:
         if not self.seen and not actual:
             shares = "EMPTY"
         elif not self.unmatched(positions):
-            shares = ("EXACT" if matches(self.units) and matches(self.trades)
+            shares = ("EXACT" if not self.resolution.applied and matches(self.units) and matches(self.trades)
                       else "EXACT_WITH_EVENTS")
         else:
             shares = "TRADES_ONLY_MATCH" if matches(self.trades) else "GAP"

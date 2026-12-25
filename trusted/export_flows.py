@@ -8,10 +8,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import history
-else:
-    from trusted import history
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from trusted import history
 
 
 def export(ledger, summary, positions, snapshot, symbol, today):
@@ -26,6 +25,8 @@ def export(ledger, summary, positions, snapshot, symbol, today):
     replaced = None
     flows = ledger.external
     if symbol:
+        if symbol in ledger.resolution.linked:
+            raise ValueError("Linked securities require a combined cash-flow history")
         if symbol not in ledger.sleeves:
             raise ValueError("Unknown holding")
         flows = ledger.sleeves[symbol]
