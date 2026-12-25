@@ -17,8 +17,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: 4003d5ff90e5f6a6c4737bd484d8bb73576db370
+          ref: 145cdfb5c142e06a4a5d8f3526a691fff9fc7f44
           sparse-checkout: trusted
+      - run: python3 -I -S trusted/refresh_actions.py data/actions.json --optional
+        env:
+          APCA_API_KEY_ID: ${{ secrets.ALPHOLIO_DATA_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.ALPHOLIO_DATA_SECRET_KEY }}
       - run: python3 -I -S trusted/history.py
         env:
           KEY: ${{ secrets[format('TRADING212_{0}_API_KEY', inputs.account)] }}
