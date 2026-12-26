@@ -4,6 +4,7 @@ import os
 import shutil
 from contextlib import closing
 
+from alpholio.connections import loop_accounts, with_saved_credentials
 from alpholio.custodians.ibkr import FlexError, InteractiveBrokers
 from alpholio.custodians.monzo import Monzo, MonzoError
 from alpholio.custodians.monzo_auth import Tokens
@@ -57,10 +58,21 @@ def label_for(account, settings, override=None):
     return account
 
 
-def ingest(settings, account, *, label=None, file=None, provider=None):
+def _monzo_needs_backfill(settings, label):
+    with closing(connect(settings.db)) as db:
+        row = db.execute("SELECT cursor FROM accounts WHERE provider=? AND label=?",
+                         ("monzo", label)).fetchone()
+    return not row or not row[0]
+
+
+def ingest(settings, account, *, label=None, file=None, provider=None, allow_backfill=False):
+    settings = with_saved_credentials(settings)
     prepare_storage(settings)
-    provider = provider or provider_for(account, settings, label=label_for(account, settings, label),
-                                        file=file)
+    resolved_label = label_for(account, settings, label)
+    provider = provider or provider_for(account, settings, label=resolved_label, file=file)
+    if (allow_backfill and account == "monzo" and not getattr(provider, "backfill", False)
+            and _monzo_needs_backfill(settings, provider.label)):
+        provider.backfill = True
     with closing(connect(settings.db)) as db:
         batch = sync(db, provider)
         missing = db.execute("SELECT missing_from,missing_to FROM statement_gaps "
@@ -70,10 +82,11 @@ def ingest(settings, account, *, label=None, file=None, provider=None):
 
 
 def ingest_configured(settings):
+    settings = with_saved_credentials(settings)
     results = []
-    for account in settings.accounts():
+    for account in loop_accounts(settings):
         try:
-            batch, missing, gaps = ingest(settings, account)
+            batch, missing, gaps = ingest(settings, account, allow_backfill=True)
             results.append(dict(account=account, ok=True, gaps=tuple(gaps), missing=tuple(missing),
                                 events=len(batch.events)))
         except (FlexError, MonzoError, ValueError) as exc:

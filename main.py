@@ -5,6 +5,7 @@ from pathlib import Path
 
 from alpholio.backtest.cli import add_parser, run_cli
 from alpholio.config import Settings
+from alpholio.connections import with_saved_credentials
 from alpholio.custodians.ibkr import FlexError
 from alpholio.custodians.monzo import MonzoError
 from alpholio.custodians.monzo_auth import Tokens, browser_login
@@ -44,7 +45,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        settings = Settings()
+        settings = with_saved_credentials(Settings())
         if args.account == "serve":
             serve(settings)
             return

@@ -19,24 +19,28 @@ class MonzoError(Exception):
     pass
 
 
-def callback_code(path, expected):
+def callback_code(path, expected, *, callback_path="/callback"):
     url = urlsplit(path)
     params = parse_qs(url.query)
     state = params.get("state", [])
     codes = params.get("code", [])
-    if (url.path == "/callback" and len(state) == len(codes) == 1
+    if (url.path == callback_path and len(state) == len(codes) == 1
             and secrets.compare_digest(state[0].encode(), expected.encode())
             and "error" not in params):
         return codes[0]
     return None
 
 
+def authorize_url(client_id, redirect_uri, state):
+    return "https://auth.monzo.com/?" + urlencode({
+        "client_id": client_id, "redirect_uri": redirect_uri, "response_type": "code",
+        "state": state,
+    })
+
+
 def browser_login(client_id):
     nonce = secrets.token_urlsafe(32)
-    url = "https://auth.monzo.com/?" + urlencode({
-        "client_id": client_id, "redirect_uri": CALLBACK, "response_type": "code",
-        "state": nonce,
-    })
+    url = authorize_url(client_id, CALLBACK, nonce)
     code = None
 
     class Callback(BaseHTTPRequestHandler):
@@ -80,15 +84,17 @@ class Tokens:
             tmp.flush()
             os.fsync(tmp.fileno())
         os.replace(tmp.name, self.path)
+        os.chmod(self.path, 0o600)
 
-    def access(self, *, code=None, rejected=None):
+    def access(self, *, code=None, rejected=None, redirect_uri=None):
         import fcntl
 
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with self.path.with_name(self.path.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if code:
-                fields = dict(grant_type="authorization_code", code=code, redirect_uri=CALLBACK)
+                fields = dict(grant_type="authorization_code", code=code,
+                              redirect_uri=redirect_uri or CALLBACK)
             else:
                 if not self.path.is_file() or self.path.stat().st_mode & 0o077:
                     raise MonzoError("Monzo token file missing or permissions too broad")

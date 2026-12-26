@@ -33,3 +33,5 @@ data/
 # Private local statements and OAuth state
 *.xml
 monzo.json*
+connections.json
+monzo_oauth.json

@@ -140,11 +140,19 @@ tailnet. Do not publish the volume, token file or status page.
 
 Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
 `isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
-automatic sync). Provider secrets stay in the environment. Mount a writable
-volume at `/data`. For Monzo, authorise on a trusted computer, then copy the
-mode-600 token file onto the volume. `MONZO_TOKEN_SEED` can point at a
-read-only Secret mount used only when `/data/monzo.json` is absent. The
-rotating token must remain writable.
+automatic sync). Mount a writable volume at `/data`. Open **Connections** on
+the dashboard to paste Trading 212, IBKR Flex and Monzo credentials. They are
+stored in `/data/connections.json` with mode `0600`. Environment variables and
+Kubernetes Secrets still take precedence and appear as configured via
+environment. `GET /api/connections` returns only status, masked hints, source
+and last sync details. For Monzo, save the confidential client, copy the
+callback URL shown in the UI, then use **Connect Monzo**. Approve access in
+the Monzo app. Alpholio refreshes the saved token during later syncs.
+`MONZO_TOKEN_SEED` can still point at a read-only Secret mount used only when
+`/data/monzo.json` is absent. The rotating token must remain writable.
+If `SYNC_INTERVAL` is set, the background loop rereads saved credentials on
+each run, including accounts saved after the process started when
+`SYNC_ACCOUNTS` is empty.
 
 ```sh
 docker build -t alpholio .
