@@ -7,7 +7,14 @@ from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
-from alpholio.planning import london_today, planning_snapshot, sample_as_of
+from alpholio.planning import (
+    contribution_pace,
+    london_today,
+    planning_snapshot,
+    portfolio_value,
+    sample_as_of,
+)
+from alpholio.projection import projection_summary
 from alpholio.sample import build_sample_db
 from alpholio.sync import prepare_storage
 
@@ -77,6 +84,24 @@ TOOLS = (
             properties=dict(
                 sample=dict(type="boolean", description="Use the in-memory sample ledger"),
                 as_of=dict(type="string", description="ISO date for the planning snapshot"),
+            ),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="project_wealth",
+        description="Project future portfolio value in today's real GBP with Conservative, Base and Optimistic bands, years to a target, and an ISA versus GIA tax-drag illustration. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(
+                sample=dict(type="boolean", description="Use the in-memory sample ledger"),
+                start=dict(type="number", description="Starting portfolio in today's GBP"),
+                monthly=dict(type="number", description="Monthly contribution in today's GBP"),
+                horizon=dict(type="integer", minimum=5, maximum=30),
+                target=dict(type="number", description="Target goal in today's GBP"),
+                conservative=dict(type="number"),
+                base=dict(type="number"),
+                optimistic=dict(type="number"),
             ),
             additionalProperties=False,
         ),
@@ -226,6 +251,42 @@ def call_tool(settings, name, arguments, prices_loader):
                 monthly_savings=overview_data.get("monthly_savings"),
                 portfolio=snapshot["portfolio"],
             )
+        if name == "project_wealth":
+            start = arguments.get("start")
+            monthly = arguments.get("monthly")
+            if start in (None, "") or monthly in (None, ""):
+                as_of = sample_as_of(db) if sample else None
+                wealth = portfolio_value(db, configured)
+                pace = contribution_pace(db, as_of=as_of)
+                if start in (None, ""):
+                    start = wealth.get("value") or 0
+                if monthly in (None, ""):
+                    monthly = pace["avg_12m"] if pace.get("avg_12m") not in (None, "", "0") else (
+                        pace.get("avg_3m") or 0)
+            payload = projection_summary(
+                start=start,
+                monthly=monthly,
+                horizon=arguments.get("horizon") or 20,
+                target=arguments.get("target") if arguments.get("target") not in (None, "") else 1000000,
+                conservative=arguments.get("conservative"),
+                base=arguments.get("base"),
+                optimistic=arguments.get("optimistic"),
+            )
+            payload["sample"] = sample
+            payload["summary"] = dict(
+                start=payload["start"],
+                monthly=payload["monthly"],
+                horizon=payload["horizon"],
+                target=payload["target"],
+                conservative_terminal=payload["bands"]["conservative"]["terminal"],
+                base_terminal=payload["bands"]["base"]["terminal"],
+                optimistic_terminal=payload["bands"]["optimistic"]["terminal"],
+                conservative_years=payload["bands"]["conservative"]["years_to_target"],
+                base_years=payload["bands"]["base"]["years_to_target"],
+                optimistic_years=payload["bands"]["optimistic"]["years_to_target"],
+                isa_advantage=payload["tax_drag"]["isa_advantage"],
+            )
+            return payload
         if name == "compare_strategies":
             rebalance = arguments.get("rebalance") or "on_flow"
             cost_bps = int(arguments.get("cost_bps") or 0)

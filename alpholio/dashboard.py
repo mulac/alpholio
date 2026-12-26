@@ -113,6 +113,9 @@ details.quiet summary{cursor:pointer;font-weight:600}
 .segmented button{background:transparent;color:var(--ink);border:0;border-radius:0;min-height:2.5rem;padding:.4rem .9rem}
 .segmented button.active{background:var(--accent);color:var(--btnink)}
 .macro-strip{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;margin:.2rem 0 .8rem}
+.slider-pair{display:flex;flex-direction:column;gap:.25rem;min-width:12rem;flex:1 1 12rem}
+.slider-pair input[type=range]{width:100%;padding:0;min-height:2.2rem}
+.band-conservative{color:var(--series2)} .band-base{color:var(--accent)} .band-optimistic{color:var(--ok)}
 @media (max-width: 640px){
   header,main{padding:.85rem}
   #sync-all-status{padding:0 .85rem}
@@ -184,6 +187,14 @@ details.quiet summary{cursor:pointer;font-weight:600}
       </div>
       <p class="status-line" id="compare-status"></p>
       <div id="compare-table"></div>
+      <details class="quiet" id="yearly-panel">
+        <summary>Year-by-year &amp; drawdowns</summary>
+        <p class="muted">Calendar-year returns in nominal GBP and CPIH-real purchasing power, plus max drawdown depth and recovery time.</p>
+        <p class="status-line" id="yearly-status"></p>
+        <div id="yearly-table"></div>
+        <div class="legend"><span><i class="swatch" style="background:var(--accent)"></i>Underwater</span></div>
+        <div class="chart-wrap"><svg id="yearly-drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Underwater drawdown curve"></svg><div class="tooltip" id="yearly-drawdown-tip"></div></div>
+      </details>
       <details class="quiet">
         <summary>Edit comparison weights and chart</summary>
         <div class="saved-presets" id="compare-presets"></div>
@@ -248,6 +259,10 @@ details.quiet summary{cursor:pointer;font-weight:600}
   </section>
   <section class="page" id="page-positions" data-page="positions" hidden>
     <div class="page-head"><h2>Positions</h2><p class="muted">Holdings, cash and weights in GBP. Foreign amounts stay in native currency until converted.</p></div>
+    <h3>Concentration</h3>
+    <div id="concentration-cards" class="grid"></div>
+    <h3>Currency exposure</h3>
+    <div id="currency-exposure"></div>
     <h3>Accounts</h3><div id="accounts"></div>
     <h3>Holdings</h3><div id="positions"></div>
   </section>
@@ -298,7 +313,7 @@ details.quiet summary{cursor:pointer;font-weight:600}
   </section>
   </section>
   <section class="page" id="page-planning" data-page="planning" hidden>
-    <div class="page-head"><h2>Planning</h2><p class="muted">ISA allowance, contribution pace and monthly savings.</p></div>
+    <div class="page-head"><h2>Planning</h2><p class="muted">ISA allowance, contribution pace, monthly savings and a real-GBP goal simulator.</p></div>
     <div class="market-strip" id="planning-macro-strip">
       <div><strong>UK macro data</strong> <span class="muted" id="planning-macro-status">Checking CPIH and Bank Rate…</span></div>
       <button type="button" class="secondary" id="refresh-macro">Refresh macro</button>
@@ -313,21 +328,25 @@ details.quiet summary{cursor:pointer;font-weight:600}
     <p class="muted">Net contributions are deposits plus transfers minus withdrawals. Interest and dividends are listed separately so they are not mixed into funding totals.</p>
     <div class="pills" id="monthly-savings-pills"></div>
     <div id="monthly-savings"></div>
-    <section id="planner"><h3>Long-term trajectory</h3>
-      <p class="muted">Real-terms compounding from your current portfolio. Adjust the monthly amount, expected return and target.</p>
+    <section id="planner"><h3>Real-GBP goal simulator</h3>
+      <p class="muted">Projects future value in today's purchasing power. Defaults use your live portfolio and recent monthly pace. Conservative 3%, Base 5% and Optimistic 7% are editable.</p>
       <form id="planner-form">
-        <label>Starting portfolio (£) <input name="start" id="plan-start" type="number" min="0" step="any" value="0"></label>
-        <label>Monthly contribution (£) <input name="monthly" id="plan-monthly" type="number" min="0" step="any" value="500"></label>
-        <label>Expected real annual return
-          <select name="rate" id="plan-rate">
-            <option value="0.04">4%</option>
-            <option value="0.05">5%</option>
-            <option value="0.06" selected>6%</option>
-            <option value="0.07">7%</option>
-            <option value="0.08">8%</option>
-          </select>
+        <label class="slider-pair">Starting portfolio (£)
+          <input name="start" id="plan-start" type="number" min="0" step="any" value="0">
+          <input id="plan-start-slider" type="range" min="0" max="500000" step="500" value="0">
         </label>
-        <label>Target milestone
+        <label class="slider-pair">Monthly contribution (£)
+          <input name="monthly" id="plan-monthly" type="number" min="0" step="any" value="500">
+          <input id="plan-monthly-slider" type="range" min="0" max="5000" step="50" value="500">
+        </label>
+        <label class="slider-pair">Horizon (years)
+          <input name="horizon" id="plan-horizon" type="number" min="5" max="30" step="1" value="20">
+          <input id="plan-horizon-slider" type="range" min="5" max="30" step="1" value="20">
+        </label>
+        <label>Conservative real return <input name="conservative" id="plan-conservative" type="number" min="-0.5" max="0.25" step="0.005" value="0.03"></label>
+        <label>Base real return <input name="base" id="plan-base" type="number" min="-0.5" max="0.25" step="0.005" value="0.05"></label>
+        <label>Optimistic real return <input name="optimistic" id="plan-optimistic" type="number" min="-0.5" max="0.25" step="0.005" value="0.07"></label>
+        <label>Target in today's GBP
           <select name="target" id="plan-target">
             <option value="500000">£500k</option>
             <option value="1000000" selected>£1M</option>
@@ -337,7 +356,11 @@ details.quiet summary{cursor:pointer;font-weight:600}
         <button type="submit">Project trajectory</button>
       </form>
       <div id="planner-cards" class="grid"></div>
-      <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Compounding trajectory"></svg><div class="tooltip" id="planner-tip"></div></div>
+      <div class="legend"><span><i class="swatch" style="background:var(--series2)"></i>Conservative</span><span><i class="swatch" style="background:var(--accent)"></i>Base</span><span><i class="swatch" style="background:var(--ok)"></i>Optimistic</span><span><i class="swatch" style="background:var(--contrib);border-top:1px dashed var(--contrib);height:0"></i>Contributions</span></div>
+      <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Real GBP projection bands"></svg><div class="tooltip" id="planner-tip"></div></div>
+      <h3>ISA vs GIA tax drag</h3>
+      <p class="muted">Filling the £20,000 ISA allowance keeps future gains tax-free. A GIA illustration taxes realised gains at 24% above the £3,000 allowance.</p>
+      <div id="tax-drag-cards" class="grid"></div>
     </section>
   </section>
   <section class="page" id="page-connections" data-page="connections" hidden>
@@ -686,6 +709,18 @@ async function load(){
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
+  const conc = held.concentration || {};
+  document.getElementById("concentration-cards").innerHTML = [
+    ["Top holding", conc.top_holding ? esc(conc.top_holding)+" · "+(conc.top_holding_weight_pct==null?"—":Number(conc.top_holding_weight_pct).toFixed(1)+"%") : "—"],
+    ["Top 3 weight", conc.top3_weight_pct==null?"—":Number(conc.top3_weight_pct).toFixed(1)+"%"],
+    ["Cash weight", conc.cash_weight_pct==null?"—":Number(conc.cash_weight_pct).toFixed(1)+"%"],
+    ["Holdings", conc.holdings==null?"—":conc.holdings]
+  ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  const exposure = conc.currency_exposure || [];
+  document.getElementById("currency-exposure").innerHTML = exposure.length ? table(
+    ["Currency","Native","GBP","Weight"],
+    exposure.map(row=>[esc(row.currency), row.native==null?"—":Number(row.native).toLocaleString("en-GB",{maximumFractionDigits:2})+" "+esc(row.currency), row.gbp==null?"—":gbp(row.gbp), row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%"]), true)
+    : "<p class=muted>No currency exposure yet.</p>";
   const unconvertedNote = (held.unconverted||[]).length ? "<p class=note>"+held.unconverted.length+" foreign amount(s) are shown in native currency and omitted from GBP totals.</p>" : "";
   document.getElementById("positions").innerHTML = table(
     ["Ticker","Account","Quantity","Value GBP","Native","Avg cost","Weight"],
@@ -898,17 +933,45 @@ function compareChart(svg, tip, overlay, names){
   paint(null,-1,false);
   bindChart(svg, tip, points, paint);
 }
-function plannerChart(svg, tip, curve, target){
+function plannerChart(svg, tip, yearly, target){
+  const curve = yearly || [];
   if(!curve.length){ svg.innerHTML=""; return; }
-  const vals = curve.map(p=>Number(p.value||0));
-  const min = Math.min(...vals,0), max = Math.max(...vals, Number(target||0), 1);
+  const cons = curve.map(p=>Number(p.conservative||p.value||0));
+  const base = curve.map(p=>Number(p.base||p.value||0));
+  const opt = curve.map(p=>Number(p.optimistic||p.value||0));
+  const contrib = curve.map(p=>Number(p.contributions||0));
+  const min = Math.min(...cons,...base,...opt,...contrib,0);
+  const max = Math.max(...cons,...base,...opt,...contrib, Number(target||0), 1);
   const x = i => 36 + i*(568/Math.max(curve.length-1,1));
   const y = v => 210 - ((v-min)/(max-min||1))*180;
-  const points = curve.map((p,i)=>({x:x(i), tip:"<strong>Year "+p.year+"</strong><br>"+gbp(p.value)}));
+  const poly = (vals,color,dash) => "<polyline fill='none' stroke='"+color+"' stroke-width='2'"+(dash?" stroke-dasharray='5 4'":"")+" points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
+  const points = curve.map((p,i)=>({x:x(i), tip:"<strong>Year "+p.year+"</strong><br>Conservative "+gbp(p.conservative||p.value)+"<br>Base "+gbp(p.base||p.value)+"<br>Optimistic "+gbp(p.optimistic||p.value)+"<br>Contributions "+gbp(p.contributions)}));
   const paint = (pt, idx, cross) => {
-    const line = "<polyline fill='none' stroke='var(--accent)' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
     const goal = target ? "<line x1='36' x2='604' y1='"+y(Number(target))+"' y2='"+y(Number(target))+"' stroke='var(--bench)' stroke-dasharray='5 4'/>" : "";
-    svg.innerHTML = goal + line + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
+    svg.innerHTML = goal
+      + poly(contrib, cssVar("--contrib","#8a8175"), true)
+      + poly(cons, cssVar("--series2","#8a5a12"))
+      + poly(base, cssVar("--accent","#1d4e89"))
+      + poly(opt, cssVar("--ok","#1f7a4d"))
+      + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
+  };
+  paint(null,-1,false);
+  bindChart(svg, tip, points, paint);
+}
+function yearlyDrawdownChart(svg, tip, series){
+  if(!series.length){ svg.innerHTML=""; return; }
+  const dd = series.map(p=>Number(p.drawdown||0));
+  const real = series.map(p=>Number(p.real_drawdown||0));
+  const min = Math.min(...dd,...real,-0.01), max = 0;
+  const x = i => 36 + i*(568/Math.max(series.length-1,1));
+  const y = v => 24 + ((max-v)/(max-min||1))*186;
+  const poly = (vals,color) => "<polyline fill='none' stroke='"+color+"' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
+  const points = series.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>Nominal "+pct(p.drawdown)+"<br>CPIH-real "+pct(p.real_drawdown)}));
+  const paint = (pt, idx, cross) => {
+    svg.innerHTML = "<line x1='36' x2='604' y1='"+y(0)+"' y2='"+y(0)+"' stroke='currentColor' opacity='.25'/>"
+      + poly(dd, cssVar("--accent","#1d4e89"))
+      + poly(real, cssVar("--bench","#8a5a12"))
+      + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
   };
   paint(null,-1,false);
   bindChart(svg, tip, points, paint);
@@ -935,17 +998,31 @@ async function loadPlanning(){
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
   if(pace.avg_12m && Number(pace.avg_12m)>0) document.getElementById("plan-monthly").value = String(Math.round(Number(pace.avg_12m)));
   if(data.portfolio && Number(data.portfolio.value)>0) document.getElementById("plan-start").value = String(Math.round(Number(data.portfolio.value)));
+  syncPlannerSliders();
   renderProjection(data.projection);
 }
 function renderProjection(body){
   if(!body) return;
+  const bands = body.bands || {};
+  const base = bands.base || {};
   document.getElementById("planner-cards").innerHTML = [
-    ["Years to target", yearsLabel(body.years)],
-    ["Months", body.months==null?"—":body.months],
-    ["Projected value", gbp(body.terminal)],
+    ["Conservative years to target", yearsLabel((bands.conservative||{}).years_to_target)],
+    ["Base years to target", yearsLabel(base.years_to_target!=null?base.years_to_target:body.years)],
+    ["Optimistic years to target", yearsLabel((bands.optimistic||{}).years_to_target)],
+    ["Base terminal", gbp(base.terminal||body.terminal)],
+    ["Real contributions", gbp(base.total_contributions)],
+    ["Compounding growth", gbp(base.compounding_growth)],
     ["Target", gbp(body.target)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
-  plannerChart(document.getElementById("planner-chart"), document.getElementById("planner-tip"), body.curve||[], body.target);
+  plannerChart(document.getElementById("planner-chart"), document.getElementById("planner-tip"), body.yearly||body.curve||[], body.target);
+  const tax = body.tax_drag || {};
+  document.getElementById("tax-drag-cards").innerHTML = [
+    ["Fill ISA terminal", gbp(tax.isa_fill_terminal)],
+    ["All GIA terminal", gbp(tax.all_gia_terminal)],
+    ["ISA advantage", gbp(tax.isa_advantage)],
+    ["GIA tax paid", gbp(tax.gia_path_tax)],
+    ["Tax saved by ISA", gbp(tax.tax_saved)]
+  ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
 }
 async function runCompare(){
   const status = document.getElementById("compare-status");
@@ -995,16 +1072,60 @@ async function runCompare(){
     if(name===best) tr.classList.add("rank-best");
     if(name===low) tr.querySelector("td:last-child").classList.add("rank-dd");
   });
+  await loadYearly(strategies);
+}
+async function loadYearly(strategies){
+  const status = document.getElementById("yearly-status");
+  if(!status) return;
+  status.className = "status-line muted"; status.textContent = "Loading calendar-year returns…";
+  const res = await fetch(withSample("/api/backtest/yearly"), {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({strategies, sample: sampleMode, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
+  });
+  const body = await res.json();
+  if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Yearly analytics failed")+"</span>"; return; }
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"fixture");
+  const years = body.calendar_years || [];
+  const labels = body.years || years.map(String);
+  const books = body.strategies || [];
+  const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[label+" nom", label+" real"]));
+  const rows = books.map(book=>{
+    const byYear = {};
+    (book.calendar_returns||[]).forEach(row=>{ byYear[row.year] = row; byYear[String(row.year)] = row; });
+    const recovery = book.recovered ? (book.recovery_days==null?"—":book.recovery_days+" days") : "Not recovered";
+    return [esc(book.name), pct(book.max_drawdown), recovery].concat(years.flatMap(year=>{
+      const row = byYear[year] || {};
+      return [row.available?pct(row.nominal):"—", row.available?pct(row.real):"—"];
+    }));
+  });
+  document.getElementById("yearly-table").innerHTML = table(header, rows, true);
+  const first = books[0] || {};
+  yearlyDrawdownChart(document.getElementById("yearly-drawdown-chart"), document.getElementById("yearly-drawdown-tip"), first.underwater||[]);
+}
+function syncPlannerSliders(){
+  const pairs = [["plan-start","plan-start-slider"],["plan-monthly","plan-monthly-slider"],["plan-horizon","plan-horizon-slider"]];
+  pairs.forEach(([inputId, sliderId])=>{
+    const input = document.getElementById(inputId);
+    const slider = document.getElementById(sliderId);
+    if(!input || !slider) return;
+    const value = Number(input.value||0);
+    if(value > Number(slider.max)) slider.max = String(Math.ceil(value*1.2) || slider.max);
+    slider.value = String(value);
+  });
 }
 async function runPlanner(ev){
   if(ev) ev.preventDefault();
+  syncPlannerSliders();
   const q = new URLSearchParams({
     start: document.getElementById("plan-start").value || "0",
     monthly: document.getElementById("plan-monthly").value || "0",
-    rate: document.getElementById("plan-rate").value,
+    horizon: document.getElementById("plan-horizon").value || "20",
+    conservative: document.getElementById("plan-conservative").value || "0.03",
+    base: document.getElementById("plan-base").value || "0.05",
+    optimistic: document.getElementById("plan-optimistic").value || "0.07",
     target: document.getElementById("plan-target").value
   });
-  const body = await fetch("/api/projection?"+q.toString()).then(r=>r.json());
+  const body = await fetch(withSample("/api/projection?"+q.toString())).then(r=>r.json());
   if(body.error){ document.getElementById("planner-cards").innerHTML = "<p class=err>"+esc(body.error)+"</p>"; return; }
   renderProjection(body);
 }
@@ -1021,7 +1142,14 @@ document.getElementById("run-compare").onclick = ()=>runCompare().catch(err=>{
   document.getElementById("compare-status").innerHTML = "<span class=err>"+esc(err.message||"Compare failed")+"</span>";
 });
 document.getElementById("planner-form").addEventListener("submit", runPlanner);
-["plan-start","plan-monthly","plan-rate","plan-target"].forEach(id=>{
+[["plan-start","plan-start-slider"],["plan-monthly","plan-monthly-slider"],["plan-horizon","plan-horizon-slider"]].forEach(([inputId, sliderId])=>{
+  const input = document.getElementById(inputId);
+  const slider = document.getElementById(sliderId);
+  input.addEventListener("change", ()=>runPlanner());
+  slider.addEventListener("input", ()=>{ input.value = slider.value; });
+  slider.addEventListener("change", ()=>runPlanner());
+});
+["plan-conservative","plan-base","plan-optimistic","plan-target"].forEach(id=>{
   document.getElementById(id).addEventListener("change", ()=>runPlanner());
 });
 document.getElementById("sync-all").onclick = syncAll;
