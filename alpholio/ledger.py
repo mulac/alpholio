@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from alpholio.database import number
 from alpholio.flows import BASE, classify, signed_external, to_base
+from alpholio.transfers import annotate_ledger
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -17,14 +18,19 @@ def _rows(db, sql, params=()):
 
 
 def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
-               flow_type=None, start=None, end=None, limit=None):
+               flow_type=None, start=None, end=None, limit=None, annotate=True,
+               include_excluded=True):
+    if annotate:
+        annotate_ledger(db)
     sql = """
         SELECT a.provider, a.label, e.external_id, e.kind, e.occurred_at, e.amount,
                e.currency, e.instrument, e.quantity, d.status, d.description,
-               d.category, d.fx_to_base, d.flow_type
+               d.category, d.fx_to_base, d.flow_type, i.id, d.excluded,
+               d.transfer_pair_id, d.internal_transfer, d.manual, d.note
         FROM events e
         JOIN accounts a ON a.id=e.account
         LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
+        LEFT JOIN cashflow_ids i ON i.account=e.account AND i.external_id=e.external_id
     """
     clauses, params = [], []
     if posted_only:
@@ -43,9 +49,13 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
     end_day = end.isoformat() if hasattr(end, "isoformat") else end
     for row in _rows(db, sql, params):
         (prov, acct, external_id, kind, occurred_at, amount, currency, instrument,
-         quantity, status, description, category, fx_to_base, stored_type) = row
+         quantity, status, description, category, fx_to_base, stored_type, flow_id,
+         excluded, transfer_pair_id, internal_transfer, manual, note) = row
         classified = stored_type or classify(prov, kind, amount, category, description)
-        if flow_type and classified != flow_type:
+        if flow_type and classified != flow_type and not (
+                flow_type == "internal_transfer" and internal_transfer):
+            continue
+        if not include_excluded and excluded:
             continue
         day = datetime.fromisoformat(occurred_at).astimezone(LONDON).date().isoformat()
         if start_day and day < str(start_day)[:10]:
@@ -56,12 +66,15 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
         fx = Decimal(fx_to_base) if fx_to_base else None
         amount_base = to_base(amount_d, currency, fx, base=base)
         flows.append(dict(
-            provider=prov, label=acct, external_id=external_id, kind=kind,
+            id=flow_id, provider=prov, label=acct, external_id=external_id, kind=kind,
             flow_type=classified, occurred_at=occurred_at, amount=amount,
             currency=currency, fx_to_base=fx_to_base or ("1" if currency == base else None),
             amount_base=None if amount_base is None else number(amount_base),
             instrument=instrument, quantity=quantity, status=status or "posted",
-            description=description, category=category,
+            description=note or description, category=category, note=note,
+            excluded=bool(excluded), internal_transfer=bool(internal_transfer),
+            transfer_pair_id=transfer_pair_id, manual=bool(manual) or prov == "manual",
+            badge="Internal transfer" if internal_transfer else None,
             external_base=None if amount_base is None else number(signed_external(classified, amount_base)),
         ))
     if limit:
@@ -69,10 +82,23 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
     return flows
 
 
+def active_flows(flows, *, skip_internal=False):
+    selected = []
+    for flow in flows:
+        if flow.get("excluded"):
+            continue
+        if skip_internal and flow.get("internal_transfer"):
+            continue
+        selected.append(flow)
+    return selected
+
+
 def breakdown(flows, *, grain="month"):
     buckets = defaultdict(lambda: defaultdict(lambda: Decimal(0)))
     for flow in flows:
         if flow["amount_base"] is None:
+            continue
+        if flow.get("excluded"):
             continue
         stamp = datetime.fromisoformat(flow["occurred_at"]).astimezone(LONDON)
         key = stamp.strftime("%Y-%m") if grain == "month" else stamp.strftime("%Y")
@@ -191,6 +217,8 @@ def monthly_savings(flows):
     for flow in flows:
         if flow["amount_base"] is None:
             continue
+        if flow.get("excluded") or flow.get("internal_transfer"):
+            continue
         stamp = datetime.fromisoformat(flow["occurred_at"]).astimezone(LONDON)
         month = stamp.strftime("%Y-%m")
         slot = buckets.setdefault(month, _empty_savings())
@@ -216,10 +244,11 @@ def overview(db, configured=()):
                     ORDER BY a.provider, a.label
                 """)]
     flows = cash_flows(db)
+    counted = active_flows(flows, skip_internal=True)
     net = Decimal(0)
     missing_fx = 0
     by_type = defaultdict(lambda: Decimal(0))
-    for flow in flows:
+    for flow in counted:
         if flow["amount_base"] is None:
             missing_fx += 1
             continue
@@ -230,7 +259,7 @@ def overview(db, configured=()):
     withdrawals = by_type.get("withdrawal", Decimal(0))
     funding = any(
         flow["flow_type"] in {"deposit", "withdrawal", "transfer"} and flow["amount_base"] is not None
-        for flow in flows
+        for flow in flows if not flow.get("excluded")
     )
     savings_rate = None if deposits == 0 else number(net / deposits)
     return dict(
@@ -241,14 +270,16 @@ def overview(db, configured=()):
         missing_fx=missing_fx,
         net_external=number(net),
         by_type={kind: number(amount) for kind, amount in sorted(by_type.items())},
-        monthly=breakdown(flows, grain="month"),
-        annual=breakdown(flows, grain="year"),
+        monthly=breakdown(counted, grain="month"),
+        annual=breakdown(counted, grain="year"),
         has_funding=funding,
+        internal_transfers=sum(1 for flow in flows if flow.get("internal_transfer")),
+        excluded_flows=sum(1 for flow in flows if flow.get("excluded")),
         savings=dict(
             deposits=number(deposits),
             withdrawals=number(withdrawals),
             net_inflow=number(net),
             savings_rate=savings_rate,
         ),
-        monthly_savings=monthly_savings(flows),
+        monthly_savings=monthly_savings(counted),
     )

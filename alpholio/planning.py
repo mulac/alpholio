@@ -67,6 +67,8 @@ def isa_allowance(db, *, as_of=None):
     contributed = ZERO
     rows = []
     for flow in cash_flows(db, start=start, end=min(as_of, end)):
+        if flow.get("excluded"):
+            continue
         if not is_isa_inflow(flow):
             continue
         day = _flow_day(flow["occurred_at"])
@@ -98,7 +100,7 @@ def isa_allowance(db, *, as_of=None):
 def _broker_net_by_month(db):
     buckets = {}
     for flow in cash_flows(db):
-        if flow["amount_base"] is None:
+        if flow["amount_base"] is None or flow.get("excluded"):
             continue
         if flow["provider"] not in BROKERS:
             continue

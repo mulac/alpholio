@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from alpholio.core.models import Batch, Event, Position, Snapshot
 from alpholio.database import connect
 from alpholio.portfolio.management import sync
+from alpholio.transfers import annotate_ledger
 
 LONDON = ZoneInfo("Europe/London")
 # Align with the bundled offline fixture calendar so sample backtests price every contribution.
@@ -74,6 +75,11 @@ def _events_invest():
                 occurred_at=stamp + timedelta(days=25), amount="1.82", currency="GBP",
                 description="Interest on cash",
             ))
+    events.append(Event(
+        external_id="sample:invest:xfer:1000", kind="deposit",
+        occurred_at=datetime(2025, 12, 2, 10, 5, tzinfo=LONDON),
+        amount="1000", currency="GBP", description="Trading 212 deposit from Monzo",
+    ))
     return tuple(events)
 
 
@@ -136,6 +142,12 @@ def _events_monzo():
                 occurred_at=stamp + timedelta(days=3), amount="-150", currency="GBP",
                 description="Rainy day pot", category="savings",
             ))
+    events.append(Event(
+        external_id="sample:monzo:xfer:1000", kind="bank_transaction",
+        occurred_at=datetime(2025, 12, 1, 18, 40, tzinfo=LONDON),
+        amount="-1000", currency="GBP",
+        description="Transfer to Trading 212", category="transfers",
+    ))
     return tuple(events)
 
 
@@ -180,6 +192,7 @@ def build_sample_db():
     _ingest(db, "monzo", "default", "sample-monzo", _events_monzo(), _snapshot(
         "2144.18", "2144.18", "0", (), observed,
     ))
+    annotate_ledger(db)
     return db
 
 
