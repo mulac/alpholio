@@ -155,6 +155,7 @@ class ProjectionHttpTests(unittest.TestCase):
         conn.close()
         self.assertIn("Real-GBP goal simulator", page)
         self.assertIn("ISA vs GIA tax drag", page)
+        self.assertIn("UK Tax Band", page)
         self.assertIn("Year-by-year &amp; drawdowns", page)
         self.assertIn('id="yearly-panel"', page)
         overview = page.split('id="page-overview"', 1)[1].split('id="page-positions"', 1)[0]

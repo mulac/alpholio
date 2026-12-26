@@ -268,7 +268,14 @@ details.quiet summary{cursor:pointer;font-weight:600}
     </div>
     <h3>Concentration</h3>
     <div id="concentration-cards" class="grid"></div>
-    <h3>Currency exposure</h3>
+    <h3>Economic Currency Exposure</h3>
+    <div class="hero">
+      <div class="segmented" id="currency-basis-toggle" role="group" aria-label="Economic or settlement currency">
+        <button type="button" class="active" data-basis="economic">Economic</button>
+        <button type="button" data-basis="settlement">Settlement</button>
+      </div>
+    </div>
+    <p class="note" id="currency-exposure-note">Look-through currency of the underlying assets. Trading 212 records US shares in the GBP wallet, so settlement can hide USD risk.</p>
     <div id="currency-exposure"></div>
     <h3>Accounts</h3><div id="accounts"></div>
     <h3>Holdings</h3><div id="positions"></div>
@@ -369,13 +376,20 @@ details.quiet summary{cursor:pointer;font-weight:600}
             <option value="3500000">£3.5M</option>
           </select>
         </label>
+        <label>UK Tax Band
+          <select name="tax_band" id="plan-tax-band">
+            <option value="basic">Basic</option>
+            <option value="higher" selected>Higher</option>
+            <option value="additional">Additional</option>
+          </select>
+        </label>
         <button type="submit">Project trajectory</button>
       </form>
       <div id="planner-cards" class="grid"></div>
       <div class="legend"><span><i class="swatch" style="background:var(--series2)"></i>Conservative</span><span><i class="swatch" style="background:var(--accent)"></i>Base</span><span><i class="swatch" style="background:var(--ok)"></i>Optimistic</span><span><i class="swatch" style="background:var(--contrib);border-top:1px dashed var(--contrib);height:0"></i>Contributions</span></div>
       <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Real GBP projection bands"></svg><div class="tooltip" id="planner-tip"></div></div>
       <h3>ISA vs GIA tax drag</h3>
-      <p class="muted">Filling the £20,000 ISA allowance keeps future gains tax-free. A GIA illustration taxes realised gains at 24% above the £3,000 allowance.</p>
+      <p class="muted" id="tax-drag-note">Filling the £20,000 ISA allowance keeps future gains tax-free. A GIA illustration taxes realised gains at the selected UK tax-band CGT rate above the £3,000 allowance.</p>
       <div id="tax-drag-cards" class="grid"></div>
     </section>
   </section>
@@ -428,6 +442,8 @@ let pendingCsv = null;
 let lastBacktestQuery = "";
 let realTerms = false;
 let moreBenchmarks = false;
+let currencyBasis = "economic";
+let lastPositions = null;
 let lastOverview = null;
 let lastBacktest = null;
 let accountFilter = {provider:"", account:""};
@@ -730,6 +746,7 @@ async function load(){
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
+  lastPositions = held;
   const conc = held.concentration || {};
   document.getElementById("concentration-cards").innerHTML = [
     ["Top holding", conc.top_holding ? esc(conc.top_holding)+" · "+(conc.top_holding_weight_pct==null?"—":Number(conc.top_holding_weight_pct).toFixed(1)+"%") : "—"],
@@ -737,11 +754,7 @@ async function load(){
     ["Cash weight", conc.cash_weight_pct==null?"—":Number(conc.cash_weight_pct).toFixed(1)+"%"],
     ["Holdings", conc.holdings==null?"—":conc.holdings]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
-  const exposure = conc.currency_exposure || [];
-  document.getElementById("currency-exposure").innerHTML = exposure.length ? table(
-    ["Currency","Native","GBP","Weight"],
-    exposure.map(row=>[esc(row.currency), row.native==null?"—":Number(row.native).toLocaleString("en-GB",{maximumFractionDigits:2})+" "+esc(row.currency), row.gbp==null?"—":gbp(row.gbp), row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%"]), true)
-    : "<p class=muted>No currency exposure yet.</p>";
+  renderCurrencyExposure(held);
   const unconvertedNote = (held.unconverted||[]).length ? "<p class=note>"+held.unconverted.length+" foreign amount(s) are shown in native currency and omitted from GBP totals.</p>" : "";
   document.getElementById("positions").innerHTML = table(
     ["Ticker","Account","Quantity","Value GBP","Native","Avg cost","Weight"],
@@ -1037,13 +1050,47 @@ function renderProjection(body){
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   plannerChart(document.getElementById("planner-chart"), document.getElementById("planner-tip"), body.yearly||body.curve||[], body.target);
   const tax = body.tax_drag || {};
+  const note = document.getElementById("tax-drag-note");
+  if(note) note.textContent = tax.assumption || "Filling the £20,000 ISA allowance keeps future gains tax-free. A GIA illustration taxes realised gains at the selected UK tax-band CGT rate above the £3,000 allowance.";
+  if(tax.tax_band && document.getElementById("plan-tax-band")) document.getElementById("plan-tax-band").value = tax.tax_band;
   document.getElementById("tax-drag-cards").innerHTML = [
     ["Fill ISA terminal", gbp(tax.isa_fill_terminal)],
     ["All GIA terminal", gbp(tax.all_gia_terminal)],
     ["ISA advantage", gbp(tax.isa_advantage)],
     ["GIA tax paid", gbp(tax.gia_path_tax)],
-    ["Tax saved by ISA", gbp(tax.tax_saved)]
+    ["Tax saved by ISA", gbp(tax.tax_saved)],
+    ["CGT rate", tax.cgt_rate==null?"—":(Number(tax.cgt_rate)*100).toFixed(0)+"% · "+esc((tax.tax_band||"higher"))]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+}
+function renderCurrencyExposure(held){
+  const host = document.getElementById("currency-exposure");
+  const note = document.getElementById("currency-exposure-note");
+  if(!host) return;
+  const conc = (held && held.concentration) || {};
+  const economic = currencyBasis !== "settlement";
+  const exposure = economic
+    ? (held && (held.economic_currency_exposure || conc.economic_currency_exposure) || [])
+    : (held && (held.settlement_currency_exposure || conc.settlement_currency_exposure || conc.currency_exposure) || []);
+  if(note){
+    note.textContent = economic
+      ? "Look-through currency of the underlying assets. Trading 212 records US shares in the GBP wallet, so settlement can hide USD risk."
+      : "Settlement currency is the broker wallet currency recorded on each cash and position row.";
+  }
+  if(!exposure.length){
+    host.innerHTML = "<p class=muted>No currency exposure yet.</p>";
+    return;
+  }
+  if(economic){
+    host.innerHTML = table(
+      ["Exposure","GBP","Weight","Basis"],
+      exposure.map(row=>[esc(row.label||row.currency), row.gbp==null?"—":gbp(row.gbp), row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%", esc(row.basis||"economic")]), true)
+      + cards(exposure.map(row=>"<article class=flow-card><strong>"+esc(row.label||row.currency)+"</strong><div class=kv><span>GBP</span><span>"+(row.gbp==null?"—":gbp(row.gbp))+"</span><span>Weight</span><span>"+(row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%")+"</span><span>Basis</span><span>"+esc(row.basis||"economic")+"</span></div></article>"), "flow-card");
+  } else {
+    host.innerHTML = table(
+      ["Currency","Native","GBP","Weight"],
+      exposure.map(row=>[esc(row.label||row.currency), row.native==null?"—":Number(row.native).toLocaleString("en-GB",{maximumFractionDigits:2})+" "+esc(row.currency), row.gbp==null?"—":gbp(row.gbp), row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%"]), true)
+      + cards(exposure.map(row=>"<article class=flow-card><strong>"+esc(row.label||row.currency)+"</strong><div class=kv><span>Native</span><span>"+(row.native==null?"—":Number(row.native).toLocaleString("en-GB",{maximumFractionDigits:2})+" "+esc(row.currency))+"</span><span>GBP</span><span>"+(row.gbp==null?"—":gbp(row.gbp))+"</span><span>Weight</span><span>"+(row.weight_pct==null?"—":Number(row.weight_pct).toFixed(1)+"%")+"</span></div></article>"), "flow-card");
+  }
 }
 function setCompareBusy(on){
   const status = document.getElementById("compare-status");
@@ -1054,6 +1101,17 @@ function setCompareBusy(on){
     status.className = "status-line muted";
     status.innerHTML = "<span class=loading-dot aria-hidden=true></span>Updating comparison…";
   }
+}
+function taxScheduleLabel(schedule){
+  if(!schedule) return "—";
+  const cgt = schedule.cgt_rates || {};
+  const div = schedule.dividend_rates || {};
+  const pct = n => n==null? "—" : (Number(n)*100).toFixed(2).replace(/\.00$/,"")+"%";
+  let cgtText = pct(cgt.basic)+"/"+pct(cgt.higher);
+  if(schedule.cgt_rate_periods && schedule.cgt_rate_periods.length){
+    cgtText = "10%/20% until 29 Oct 2024, then 18%/24%";
+  }
+  return "CGT "+cgtText+" · div "+pct(div.basic)+"/"+pct(div.higher)+"/"+pct(div.additional);
 }
 async function loadTaxSummary(){
   const host = document.getElementById("tax-year-summary");
@@ -1078,6 +1136,7 @@ async function loadTaxSummary(){
         "<span>GIA dividends</span><span>"+gbp(gia.dividends)+"</span>"+
         "<span>GIA disposals</span><span>"+gbp(gia.disposals)+"</span>"+
         "<span>Fees / FX</span><span>"+gbp(Number(isa.fees||0)+Number(isa.fx_fees||0)+Number(gia.fees||0)+Number(gia.fx_fees||0))+"</span>"+
+        (year.tax_schedule ? "<span>CGT / dividends</span><span>"+esc(taxScheduleLabel(year.tax_schedule))+"</span>" : "")+
         "</div></article>";
     }).join("")+"</div>";
     if(status) status.textContent = (data.sample?"Sample data · ":"")+"Current tax year "+(data.current_tax_year||"—")+" · allowance "+gbp(data.allowance);
@@ -1149,8 +1208,11 @@ async function loadYearly(strategies){
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Yearly analytics failed")+"</span>"; return; }
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"fixture");
   const years = body.calendar_years || [];
-  const labels = body.years || years.map(String);
   const books = body.strategies || [];
+  const labels = years.map((year, index)=>{
+    const row = ((books[0]||{}).calendar_returns||[]).find(item=>item.year===year) || {};
+    return row.label || (body.years||[])[index] || String(year);
+  });
   const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[label+" nom", label+" real"]));
   const rows = books.map(book=>{
     const byYear = {};
@@ -1161,7 +1223,17 @@ async function loadYearly(strategies){
       return [row.available?pct(row.nominal):"—", row.available?pct(row.real):"—"];
     }));
   });
-  document.getElementById("yearly-table").innerHTML = table(header, rows, true);
+  document.getElementById("yearly-table").innerHTML = table(header, rows, true) + cards(books.map(book=>{
+    const byYear = {};
+    (book.calendar_returns||[]).forEach(row=>{ byYear[row.year] = row; });
+    const recovery = book.recovered ? (book.recovery_days==null?"—":book.recovery_days+" days") : "Not recovered";
+    const yearBits = years.map((year, index)=>{
+      const row = byYear[year] || {};
+      const label = row.label || labels[index] || String(year);
+      return "<span>"+esc(label)+"</span><span>"+(row.available?pct(row.nominal):"—")+" nom · "+(row.available?pct(row.real):"—")+" real</span>";
+    }).join("");
+    return "<article class=flow-card><strong>"+esc(book.name)+"</strong><div class=kv><span>Max DD</span><span>"+pct(book.max_drawdown)+"</span><span>Recovery</span><span>"+recovery+"</span>"+yearBits+"</div></article>";
+  }), "flow-card");
   const first = books[0] || {};
   yearlyDrawdownChart(document.getElementById("yearly-drawdown-chart"), document.getElementById("yearly-drawdown-tip"), first.underwater||[]);
 }
@@ -1186,7 +1258,8 @@ async function runPlanner(ev){
     conservative: document.getElementById("plan-conservative").value || "0.03",
     base: document.getElementById("plan-base").value || "0.05",
     optimistic: document.getElementById("plan-optimistic").value || "0.07",
-    target: document.getElementById("plan-target").value
+    target: document.getElementById("plan-target").value,
+    tax_band: document.getElementById("plan-tax-band").value || "higher"
   });
   const body = await fetch(withSample("/api/projection?"+q.toString())).then(r=>r.json());
   if(body.error){ document.getElementById("planner-cards").innerHTML = "<p class=err>"+esc(body.error)+"</p>"; return; }
@@ -1213,8 +1286,17 @@ document.getElementById("planner-form").addEventListener("submit", runPlanner);
   slider.addEventListener("input", ()=>{ input.value = slider.value; });
   slider.addEventListener("change", ()=>runPlanner());
 });
-["plan-conservative","plan-base","plan-optimistic","plan-target"].forEach(id=>{
+["plan-conservative","plan-base","plan-optimistic","plan-target","plan-tax-band"].forEach(id=>{
   document.getElementById(id).addEventListener("change", ()=>runPlanner());
+});
+document.getElementById("currency-basis-toggle").addEventListener("click", ev=>{
+  const button = ev.target.closest("button[data-basis]");
+  if(!button) return;
+  currencyBasis = button.getAttribute("data-basis") || "economic";
+  [...document.querySelectorAll("#currency-basis-toggle button")].forEach(item=>{
+    item.classList.toggle("active", item.getAttribute("data-basis")===currencyBasis);
+  });
+  renderCurrencyExposure(lastPositions);
 });
 document.getElementById("sync-all").onclick = syncAll;
 document.getElementById("sync-all-providers").onclick = syncAll;

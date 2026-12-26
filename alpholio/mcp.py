@@ -6,7 +6,7 @@ from alpholio.backtest.engine import compare_strategies, parse_weights, run
 from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
-from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro
 from alpholio.planning import (
     contribution_pace,
@@ -103,7 +103,18 @@ TOOLS = (
                 conservative=dict(type="number"),
                 base=dict(type="number"),
                 optimistic=dict(type="number"),
+                tax_band=dict(type="string", description="UK tax band: basic, higher or additional",
+                              enum=["basic", "higher", "additional"]),
             ),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="get_positions",
+        description="Current holdings, cash, concentration, economic currency exposure and settlement currency exposure. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(sample=dict(type="boolean", description="Use the in-memory sample ledger")),
             additionalProperties=False,
         ),
     ),
@@ -273,6 +284,7 @@ def call_tool(settings, name, arguments, prices_loader):
                 conservative=arguments.get("conservative"),
                 base=arguments.get("base"),
                 optimistic=arguments.get("optimistic"),
+                tax_band=arguments.get("tax_band"),
             )
             payload["sample"] = sample
             payload["summary"] = dict(
@@ -287,7 +299,13 @@ def call_tool(settings, name, arguments, prices_loader):
                 base_years=payload["bands"]["base"]["years_to_target"],
                 optimistic_years=payload["bands"]["optimistic"]["years_to_target"],
                 isa_advantage=payload["tax_drag"]["isa_advantage"],
+                tax_band=payload.get("tax_band"),
+                cgt_rate=payload["tax_drag"].get("cgt_rate"),
             )
+            return payload
+        if name == "get_positions":
+            payload = current_positions(db)
+            payload["sample"] = sample
             return payload
         if name == "compare_strategies":
             rebalance = arguments.get("rebalance") or "on_flow"

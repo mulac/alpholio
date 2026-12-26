@@ -8,6 +8,7 @@ from alpholio.database import number
 from alpholio.export import csv_bytes
 from alpholio.ledger import account_bucket, cash_flows, current_positions, is_isa_account
 from alpholio.planning import ISA_ALLOWANCE, is_isa_inflow, london_today, uk_tax_year
+from alpholio.uk_tax import serialise_schedule, serialise_schedules
 
 LONDON = ZoneInfo("Europe/London")
 ZERO = Decimal(0)
@@ -131,13 +132,18 @@ def tax_summary(db, *, as_of=None):
     ordered = []
     for label in sorted(years):
         slot = years[label]
-        ordered.append(dict(
+        year_payload = dict(
             tax_year=slot["tax_year"],
             start=slot["start"],
             end=slot["end"],
             isa=_serialise_bucket(slot["isa"], isa=True),
             gia=_serialise_bucket(slot["gia"], isa=False),
-        ))
+        )
+        try:
+            year_payload["tax_schedule"] = serialise_schedule(slot["tax_year"])
+        except ValueError:
+            year_payload["tax_schedule"] = None
+        ordered.append(year_payload)
     current_start, current_end, current_label = uk_tax_year(as_of)
     return dict(
         as_of=as_of.isoformat(),
@@ -146,6 +152,9 @@ def tax_summary(db, *, as_of=None):
         current_tax_year=current_label,
         current_tax_year_start=current_start.isoformat(),
         current_tax_year_end=current_end.isoformat(),
+        tax_schedule=(serialise_schedule(current_label)
+                      if current_label in {"2024/25", "2025/26", "2026/27"} else None),
+        tax_schedules=serialise_schedules(("2024/25", "2025/26", "2026/27")),
         years=ordered,
     )
 

@@ -98,3 +98,5 @@ class ConcentrationTests(unittest.TestCase):
         self.assertIn("concentration", body)
         self.assertEqual(body["concentration"]["top_holding"], "VWRL")
         self.assertTrue(body["concentration"]["currency_exposure"])
+        self.assertTrue(body["economic_currency_exposure"])
+        self.assertTrue(body["settlement_currency_exposure"])

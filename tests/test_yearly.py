@@ -13,6 +13,7 @@ from alpholio.backtest.yearly import (
     CALENDAR_YEARS,
     calendar_year_return,
     drawdown_stats,
+    year_label,
     yearly_analytics,
 )
 from alpholio.config import Settings
@@ -46,6 +47,11 @@ class YearlyMathTests(unittest.TestCase):
         self.assertEqual(by_year[2024]["label"], "2024")
         self.assertEqual(by_year[2025]["label"], "2025")
         self.assertEqual(by_year[2026]["label"], "2026 YTD")
+        self.assertFalse(by_year[2024]["partial"])
+        self.assertFalse(by_year[2025]["partial"])
+        self.assertTrue(by_year[2026]["partial"])
+        self.assertEqual(by_year[2024]["start_date"][:4], "2024")
+        self.assertEqual(by_year[2026]["end_date"][:4], "2026")
         self.assertEqual(payload["years"][4:], ["2024", "2025", "2026 YTD"])
         self.assertIsNotNone(by_year[2024]["nominal"])
         self.assertIsNotNone(by_year[2024]["real"])
@@ -54,6 +60,33 @@ class YearlyMathTests(unittest.TestCase):
         self.assertTrue(vwrl["underwater"])
         self.assertIn("drawdown", vwrl["underwater"][0])
         self.assertIn("real_drawdown", vwrl["underwater"][0])
+
+    def test_partial_year_starting_in_august_is_labelled(self):
+        self.assertEqual(
+            year_label(2020, as_of=date(2026, 1, 2), start=date(2020, 8, 5)),
+            "2020 (from Aug)",
+        )
+        self.assertEqual(year_label(2021, as_of=date(2026, 1, 2), start=date(2021, 1, 4)), "2021")
+        self.assertEqual(year_label(2026, as_of=date(2026, 1, 2), start=date(2026, 1, 2)), "2026 YTD")
+        series = [
+            dict(date="2020-08-05", index="100"),
+            dict(date="2020-12-31", index="110"),
+            dict(date="2021-01-04", index="111"),
+            dict(date="2021-12-31", index="120"),
+            dict(date="2026-01-02", index="150"),
+        ]
+        year_2020 = calendar_year_return(series, 2020, as_of=date(2026, 1, 2))
+        self.assertTrue(year_2020["available"])
+        self.assertTrue(year_2020["partial"])
+        self.assertEqual(year_2020["label"], "2020 (from Aug)")
+        self.assertEqual(year_2020["start_date"], "2020-08-05")
+        self.assertEqual(year_2020["end_date"], "2020-12-31")
+        year_2021 = calendar_year_return(series, 2021, as_of=date(2026, 1, 2))
+        self.assertEqual(year_2021["label"], "2021")
+        self.assertFalse(year_2021["partial"])
+        year_2026 = calendar_year_return(series, 2026, as_of=date(2026, 1, 2))
+        self.assertEqual(year_2026["label"], "2026 YTD")
+        self.assertTrue(year_2026["partial"])
 
     def test_drawdown_recovery_days_are_non_negative_when_recovered(self):
         series = self.compared["strategies"][2]["series"]
@@ -103,3 +136,9 @@ class YearlyHttpTests(unittest.TestCase):
         first = body["strategies"][0]
         self.assertEqual(len(first["calendar_returns"]), 7)
         self.assertTrue(first["underwater"])
+        labels = {row["year"]: row for row in first["calendar_returns"]}
+        self.assertIn("label", labels[2024])
+        self.assertIn("partial", labels[2024])
+        self.assertIn("start_date", labels[2024])
+        self.assertIn("end_date", labels[2024])
+        self.assertEqual(labels[2026]["label"], "2026 YTD")
