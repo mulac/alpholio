@@ -42,6 +42,14 @@ from alpholio.connections import (
 )
 from alpholio.csv_import import MAX_CSV_BYTES, ImportError, import_csv, preview_csv
 from alpholio.export import backtest_json, cashflows_csv
+from alpholio.runtime_cache import (
+    CACHE,
+    invalidate_runtime,
+    ledger_fingerprint,
+    macro_fingerprint,
+    price_fingerprint,
+)
+from alpholio.tax_export import ledger_csv, positions_csv, tax_summary
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
@@ -165,7 +173,11 @@ def _macro_cache_path(settings):
     return default_cache_path(settings.db)
 
 
-def _prices(settings, symbols, live=False, db=None):
+def _macro(settings):
+    return load_macro(cache_path=_macro_cache_path(settings))
+
+
+def _prices(settings, symbols, live=False, db=None, sample=False):
     cache = _cache_path(settings)
     csv_path = settings.price_series
     owned = False
@@ -174,12 +186,29 @@ def _prices(settings, symbols, live=False, db=None):
         db = connect(settings.db)
         owned = True
     try:
+        cache_file = cache if cache.is_file() else None
+        macro_path = _macro_cache_path(settings)
+        key = (
+            "sample" if sample else str(settings.db),
+            tuple(symbols),
+            bool(live),
+            price_fingerprint(None if sample else db, csv_path=csv_path, cache_path=cache_file),
+            macro_fingerprint(macro_path),
+        )
+        cached = None if live else CACHE.get("prices", key)
+        if cached is not None:
+            return cached
         series, source = resolve_prices(
             symbols=symbols, csv_path=csv_path,
-            cache_path=cache if cache.is_file() else None,
+            cache_path=cache_file,
             live=live, db=db,
+            macro=_macro(settings),
+            macro_cache=macro_path,
         )
-        return series, source
+        payload = (series, source)
+        if not live:
+            CACHE.set("prices", key, payload)
+        return payload
     finally:
         if owned:
             db.close()
@@ -230,6 +259,7 @@ class Status:
                 print(f"sync {item['account']} ok", flush=True)
             else:
                 print(f"sync {item['account']} failed ({item['error']})", flush=True)
+        invalidate_runtime()
         return results
 
     def loop(self):
@@ -414,7 +444,7 @@ def handler_for(status):
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices, source = _prices(status.settings, symbols, live=live, db=db)
+                        prices, source = _prices(status.settings, symbols, live=live, db=db, sample=sample)
                         requested = _requested_as_of(as_of)
                         provider = (query.get("provider") or [None])[0]
                         account = (query.get("account") or [None])[0]
@@ -423,7 +453,7 @@ def handler_for(status):
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
                                      price_source=source, provider=provider, account=account,
-                                     macro=load_macro(cache_path=_macro_cache_path(status.settings)))
+                                     macro=_macro(status.settings))
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
@@ -444,6 +474,29 @@ def handler_for(status):
                             "Content-Disposition": 'attachment; filename="alpholio-cashflows.csv"',
                         })
                         return
+                    if path == "/api/export/ledger.csv":
+                        payload = ledger_csv(db)
+                        self._send(200, payload, "text/csv; charset=utf-8", extra={
+                            "Content-Disposition": 'attachment; filename="alpholio-ledger.csv"',
+                        })
+                        return
+                    if path == "/api/export/positions.csv":
+                        payload = positions_csv(db)
+                        self._send(200, payload, "text/csv; charset=utf-8", extra={
+                            "Content-Disposition": 'attachment; filename="alpholio-positions.csv"',
+                        })
+                        return
+                    if path == "/api/export/tax-summary":
+                        as_of = query.get("as_of", [None])[0]
+                        day = date.fromisoformat(as_of) if as_of else None
+                        payload = tax_summary(db, as_of=day)
+                        payload["sample"] = sample
+                        download = _flag(query, "download")
+                        extra = {
+                            "Content-Disposition": 'attachment; filename="alpholio-tax-summary.json"',
+                        } if download else None
+                        self._send(200, _json(payload), "application/json", extra=extra)
+                        return
                     if path == "/api/export/backtest.json":
                         weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
                         benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
@@ -452,7 +505,7 @@ def handler_for(status):
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices, source = _prices(status.settings, symbols, live=live, db=db)
+                        prices, source = _prices(status.settings, symbols, live=live, db=db, sample=sample)
                         requested = _requested_as_of(as_of)
                         provider = (query.get("provider") or [None])[0]
                         account = (query.get("account") or [None])[0]
@@ -461,7 +514,7 @@ def handler_for(status):
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
                                      price_source=source, provider=provider, account=account,
-                                     macro=load_macro(cache_path=_macro_cache_path(status.settings)))
+                                     macro=_macro(status.settings))
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
@@ -605,29 +658,49 @@ def handler_for(status):
             cost_bps = int(body.get("cost_bps") if body.get("cost_bps") is not None
                            else (query.get("cost_bps") or ["0"])[0])
             as_of = body.get("as_of") or query.get("as_of", [None])[0]
-            live_flag = body.get("live")
-            if live_flag is None:
-                live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
-            else:
-                live = str(live_flag).lower() in {"1", "true", "yes"}
+            # Compare never waits on Yahoo, ONS or the Bank of England.
+            live = False
             symbols = ["CASH"]
             for spec in specs:
                 symbols.extend(spec["weights"])
-            prices, source = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db)
             requested = _requested_as_of(as_of)
             provider = body.get("provider") or (query.get("provider") or [None])[0]
             account = body.get("account") or (query.get("account") or [None])[0]
+            real = _real(query, body)
+            cpi = _cpi(query, body)
+            cache_file = _cache_path(status.settings)
+            cache_file = cache_file if cache_file.is_file() else None
+            key = (
+                "sample" if sample else str(status.settings.db),
+                ledger_fingerprint(db),
+                price_fingerprint(None if sample else db, csv_path=status.settings.price_series,
+                                  cache_path=cache_file),
+                macro_fingerprint(_macro_cache_path(status.settings)),
+                json.dumps(specs, default=str, sort_keys=True),
+                rebalance, cost_bps, requested.isoformat(), bool(real),
+                None if cpi is None else str(cpi), provider, account,
+            )
+            cached = CACHE.get("compare", key)
+            if cached is not None:
+                payload = dict(cached)
+                payload["cached"] = True
+                self._send(200, _json(payload), "application/json")
+                return
+            prices, source = _prices(
+                status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db, sample=sample)
             payload = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=requested,
-                real=_real(query, body), cpi=_cpi(query, body),
+                real=real, cpi=cpi,
                 price_source=source, provider=provider, account=account,
-                macro=load_macro(cache_path=_macro_cache_path(status.settings)),
+                macro=_macro(status.settings),
             )
             payload["sample"] = sample
             payload["price_source"] = source
             payload["provider"] = provider
             payload["account"] = account
+            payload["cached"] = False
+            CACHE.set("compare", key, dict(payload))
             self._send(200, _json(payload), "application/json")
 
         def _open_ledger(self, sample):
@@ -693,15 +766,12 @@ def handler_for(status):
             cost_bps = int(body.get("cost_bps") if body.get("cost_bps") is not None
                            else (query.get("cost_bps") or ["0"])[0])
             as_of = body.get("as_of") or query.get("as_of", [None])[0]
-            live_flag = body.get("live")
-            if live_flag is None:
-                live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
-            else:
-                live = str(live_flag).lower() in {"1", "true", "yes"}
+            live = False
             symbols = ["CASH"]
             for spec in specs:
                 symbols.extend(spec["weights"])
-            prices, source = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db)
+            prices, source = _prices(
+                status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db, sample=sample)
             requested = _requested_as_of(as_of)
             provider = body.get("provider") or (query.get("provider") or [None])[0]
             account = body.get("account") or (query.get("account") or [None])[0]
@@ -710,12 +780,12 @@ def handler_for(status):
                 as_of=requested,
                 real=True, cpi=_cpi(query, body),
                 price_source=source, provider=provider, account=account,
-                macro=load_macro(cache_path=_macro_cache_path(status.settings)),
+                macro=_macro(status.settings),
             )
             compared["sample"] = sample
             compared["price_source"] = source
             payload = yearly_analytics(
-                compared, snapshot=load_macro(cache_path=_macro_cache_path(status.settings)))
+                compared, snapshot=_macro(status.settings))
             payload["sample"] = sample
             payload["price_source"] = source
             payload["provider"] = provider
@@ -749,6 +819,7 @@ def handler_for(status):
             transports = getattr(status, "transports", None)
             with status.lock:
                 result = sync_all(status.settings, transports=transports)
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _mutate_connection(self, path, *, save):
@@ -776,6 +847,7 @@ def handler_for(status):
             if action == "sync":
                 with status.lock:
                     result = sync_provider(status.settings, provider, transports=transports)
+                invalidate_runtime()
                 self._send(200, _json(result), "application/json")
                 return
             if action:
@@ -916,6 +988,7 @@ def handler_for(status):
             prepare_storage(status.settings)
             with status.lock:
                 result = import_csv(status.settings.db, provider, csv_text, dry_run=False)
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _save_preset(self):
@@ -955,6 +1028,7 @@ def handler_for(status):
                 result = add_cashflow(db, payload)
             finally:
                 db.close()
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _cashflow_id(self, path):
@@ -974,6 +1048,7 @@ def handler_for(status):
                 result = patch_cashflow(db, self._cashflow_id(path), payload)
             finally:
                 db.close()
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _delete_cashflow(self, path):
@@ -986,6 +1061,7 @@ def handler_for(status):
                 result = delete_cashflow(db, self._cashflow_id(path))
             finally:
                 db.close()
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _detect_transfers(self):
@@ -998,6 +1074,7 @@ def handler_for(status):
                 result = detect_transfers(db)
             finally:
                 db.close()
+            invalidate_runtime()
             self._send(200, _json(result), "application/json")
 
         def _refresh_prices(self):
@@ -1019,10 +1096,14 @@ def handler_for(status):
                     else:
                         symbols = tuple(str(item).strip().upper() for item in extra)
                     symbols = tuple(dict.fromkeys([*(symbols or ()), "VWRL", "VUSA", "CASH"]))
-                result = refresh_prices(symbols=symbols, cache_path=cache, db=db)
+                result = refresh_prices(
+                    symbols=symbols, cache_path=cache, db=db,
+                    macro_cache=_macro_cache_path(status.settings),
+                )
                 result["macro"] = refresh_macro(cache_path=_macro_cache_path(status.settings))
             finally:
                 db.close()
+            invalidate_runtime(prices=True, macro=True)
             code = 200 if result.get("ok") or result.get("error") else 200
             self._send(code, _json(result), "application/json")
 

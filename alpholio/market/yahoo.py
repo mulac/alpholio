@@ -184,7 +184,7 @@ def parse_yahoo_chart(payload, *, symbol):
     return series
 
 
-def fetch_yahoo(symbols, *, start, end, currency=BASE, getter=None):
+def fetch_yahoo(symbols, *, start, end, currency=BASE, getter=None, macro=None, cache_path=None):
     """Fetch daily closes from Yahoo Finance v8. ``getter`` is injected in tests."""
     if offline():
         raise PriceError("Live price fetch is disabled")
@@ -215,7 +215,6 @@ def fetch_yahoo(symbols, *, start, end, currency=BASE, getter=None):
         days = sorted({day for item in series.values() for day in item["closes"]})
         if not days:
             raise PriceError("Yahoo Finance returned no quotes")
-        from alpholio.macro import cash_series, load_macro
-        series["CASH"] = cash_series(days, load_macro())
-        series["CASH"]["source"] = "boe"
+        from alpholio.backtest.prices import _cash_series
+        series["CASH"] = _cash_series(days, macro=macro, cache_path=cache_path, source="boe")
     return series

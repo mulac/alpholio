@@ -138,8 +138,10 @@ listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
 `/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
 `/api/planning`, `/api/projection`, `/api/backtest/yearly`, `/api/presets`, `/api/prices/status`,
-`/api/export/cashflows.csv`, `/api/export/backtest.json` and `/api/macro/status`
-are read-only JSON or downloads. Pass `sample=1` to preview an in-memory sample
+`/api/export/cashflows.csv`, `/api/export/ledger.csv`, `/api/export/positions.csv`,
+`/api/export/tax-summary`, `/api/export/backtest.json` and `/api/macro/status`
+are read-only JSON or downloads. `/api/backtest/compare` reads the local price
+and macro cache only and never waits on Yahoo, ONS or the Bank of England. Pass `sample=1` to preview an in-memory sample
 ledger without writing to SQLite. `POST /api/import/csv/preview` parses a Trading
 212, IBKR or Monzo CSV and reports new versus duplicate rows without writing.
 `POST /api/import/csv` commits the same file. `POST /api/presets` and
@@ -270,7 +272,9 @@ breakdowns. Backtest and Compare always return CPIH-adjusted real fields beside
 the nominal figures. Pass `real=1` to prefer those fields in clients, or an
 explicit `cpi` assumption to keep the older constant-rate deflator. Save a
 named allocation from either panel and reload it in one tap. **Export CSV**
-downloads the cash-flow ledger; **Export JSON** downloads the current backtest.
+on Ledger downloads the cash-flow ledger with UK tax-year labels; **Tax-Year
+Summary** downloads ISA versus GIA totals for each 6 April–5 April year.
+Positions has its own **Export CSV**. **Export JSON** downloads the current backtest.
 A header control switches light and dark themes and remembers the choice.
 
 Import historical CSVs from the dashboard: Trading 212 activity exports, IBKR
