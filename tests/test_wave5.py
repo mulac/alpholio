@@ -287,4 +287,8 @@ class Wave5HttpTests(unittest.TestCase):
         self.assertIn("Export JSON", page)
         self.assertIn("Real terms (inflation-adjusted)", page)
         self.assertIn("theme-toggle", page)
-        self.assertIn("alpholio-theme", page)
+        js_href = page.split('<script src="', 1)[1].split('"', 1)[0]
+        self.assertTrue(js_href.startswith("/static/dashboard.") and js_href.endswith(".js"))
+        status, raw, _ = self.request("GET", js_href)
+        self.assertEqual(status, 200)
+        self.assertIn("alpholio-theme", raw.decode())

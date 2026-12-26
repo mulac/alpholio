@@ -109,8 +109,19 @@ class Wave4HttpTests(unittest.TestCase):
         self.assertIn('rel="manifest"', page)
         self.assertIn("/favicon.ico", page)
         self.assertIn("Sync all", page)
-        self.assertIn("@media (max-width: 640px)", page)
-        self.assertIn("stack-cards", page)
+        self.assertIn("/static/dashboard.", page)
+        css_href = page.split('rel="stylesheet" href="', 1)[1].split('"', 1)[0]
+        self.assertTrue(css_href.startswith("/static/dashboard.") and css_href.endswith(".css"))
+        status, raw, headers = self.request("GET", css_href)
+        self.assertEqual(status, 200)
+        self.assertIn("text/css", headers.get("content-type", ""))
+        self.assertIn("max-age=31536000", headers.get("cache-control", ""))
+        self.assertTrue(headers.get("etag"))
+        css = raw.decode()
+        self.assertIn("@media (max-width: 640px)", css)
+        self.assertIn("stack-cards", css)
+        status, raw, headers = self.request("GET", css_href, extra={"If-None-Match": headers["etag"]})
+        self.assertEqual(status, 304)
 
     def test_isa_and_planning_endpoints_support_sample(self):
         status, raw, _ = self.request("GET", "/api/isa?sample=1")

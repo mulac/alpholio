@@ -147,7 +147,10 @@ class TaxExportHttpTests(unittest.TestCase):
         self.assertIn("Tax-Year Summary", positions)
         self.assertIn("Export CSV", ledger)
         self.assertIn("Tax-Year Summary", ledger)
-        self.assertIn("Updating comparison", page)
+        js_href = page.split('<script src="', 1)[1].split('"', 1)[0]
+        status, raw, _headers = self.request(js_href)
+        self.assertEqual(status, 200)
+        self.assertIn("Updating comparison", raw.decode())
         self.assertNotIn(
             'status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";\n  loadPresets',
             page,

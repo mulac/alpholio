@@ -1,6 +1,7 @@
 """Read-only HTTP dashboard, JSON API and health probes for a long-running process."""
 
 import gzip
+import hashlib
 import json
 import secrets
 import threading
@@ -22,6 +23,7 @@ from alpholio.assets import (
     manifest_bytes,
 )
 from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
+from alpholio.backtest.series import parse_series_resolution, present_compare
 from alpholio.backtest.yearly import yearly_analytics
 from alpholio.backtest.metrics import parse_cpi
 from alpholio.backtest.prices import PriceError, price_status, refresh_prices, resolve_prices
@@ -51,7 +53,7 @@ from alpholio.runtime_cache import (
 )
 from alpholio.tax_export import ledger_csv, positions_csv, tax_summary
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
-from alpholio.dashboard import PAGE
+from alpholio.dashboard import CSS_BYTES, CSS_PATH, HTML, JS_BYTES, JS_PATH
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro, macro_status, refresh_macro
@@ -75,6 +77,9 @@ CALLBACK_PATH = "/auth/monzo/callback"
 MCP_PATHS = {"/mcp", "/mcp/"}
 NO_GZIP_PATHS = {"/healthz", "/readyz", "/mcp", "/mcp/"}
 GZIP_MIN = 512
+STATIC_CACHE = "public, max-age=31536000, immutable"
+ASSET_CACHE = "public, max-age=86400"
+HTML_CACHE = "no-cache"
 
 
 def ready(settings):
@@ -132,7 +137,12 @@ def parse_multipart(content_type, body):
 
 
 def _json(data):
-    return json.dumps(data, default=str)
+    return json.dumps(data, default=str, separators=(",", ":"))
+
+
+def _etag(payload):
+    raw = payload.encode() if isinstance(payload, str) else payload
+    return '"' + hashlib.sha256(raw).hexdigest() + '"'
 
 
 def _positive(value):
@@ -294,22 +304,37 @@ def handler_for(status):
         def _send(self, code, body, content_type, extra=None):
             payload = body.encode() if isinstance(body, str) else body
             extra = dict(extra or {})
+            cache = extra.pop("Cache-Control", "no-store")
             path = urlsplit(self.path).path
             accept = (self.headers.get("Accept-Encoding") or "").lower()
             if (path not in NO_GZIP_PATHS and "gzip" in accept and len(payload) >= GZIP_MIN
                     and "Content-Encoding" not in extra):
                 payload = gzip.compress(payload, compresslevel=6)
                 extra["Content-Encoding"] = "gzip"
-                extra["Vary"] = "Accept-Encoding"
+                extra.setdefault("Vary", "Accept-Encoding")
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", str(len(payload)))
             for key, value in extra.items():
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(payload)
+
+        def _send_cached(self, body, content_type, cache):
+            payload = body.encode() if isinstance(body, str) else body
+            etag = _etag(payload)
+            extra = {"Cache-Control": cache, "ETag": etag, "Vary": "Accept-Encoding"}
+            if (self.headers.get("If-None-Match") or "") == etag:
+                self.send_response(304)
+                self.send_header("Cache-Control", cache)
+                self.send_header("ETag", etag)
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                return
+            self._send(200, payload, content_type, extra=extra)
 
         def _json_error(self, code, message):
             self._send(code, _json(dict(error=message, ok=False)), "application/json")
@@ -360,24 +385,30 @@ def handler_for(status):
                 self._mcp_get()
                 return
             if path == "/manifest.webmanifest":
-                self._send(200, manifest_bytes(), "application/manifest+json")
+                self._send_cached(manifest_bytes(), "application/manifest+json", ASSET_CACHE)
                 return
             if path == "/favicon.ico":
-                self._send(200, FAVICON_ICO, "image/x-icon")
+                self._send_cached(FAVICON_ICO, "image/x-icon", ASSET_CACHE)
                 return
             if path in {"/icon.svg", "/favicon.svg"}:
-                self._send(200, ICON_SVG, "image/svg+xml; charset=utf-8")
+                self._send_cached(ICON_SVG, "image/svg+xml; charset=utf-8", ASSET_CACHE)
                 return
             if path == "/icon-192.png":
-                self._send(200, ICON_192, "image/png")
+                self._send_cached(ICON_192, "image/png", ASSET_CACHE)
                 return
             if path == "/icon-512.png":
-                self._send(200, ICON_512, "image/png")
+                self._send_cached(ICON_512, "image/png", ASSET_CACHE)
+                return
+            if path == CSS_PATH:
+                self._send_cached(CSS_BYTES, "text/css; charset=utf-8", STATIC_CACHE)
+                return
+            if path == JS_PATH:
+                self._send_cached(JS_BYTES, "text/javascript; charset=utf-8", STATIC_CACHE)
                 return
             try:
                 sample = is_sample(query)
                 if path in ("/", "/index.html"):
-                    self._send(200, PAGE, "text/html; charset=utf-8")
+                    self._send_cached(HTML, "text/html; charset=utf-8", HTML_CACHE)
                     return
                 if path == "/api/status":
                     self._send(200, _json(snapshot(status.settings, sample=sample)), "application/json")
@@ -670,6 +701,10 @@ def handler_for(status):
             account = body.get("account") or (query.get("account") or [None])[0]
             real = _real(query, body)
             cpi = _cpi(query, body)
+            raw_resolution = body.get("series_resolution")
+            if raw_resolution is None:
+                raw_resolution = (query.get("series_resolution") or ["auto"])[0]
+            resolution = parse_series_resolution(raw_resolution)
             cache_file = _cache_path(status.settings)
             cache_file = cache_file if cache_file.is_file() else None
             key = (
@@ -684,7 +719,7 @@ def handler_for(status):
             )
             cached = CACHE.get("compare", key)
             if cached is not None:
-                payload = dict(cached)
+                payload = present_compare(cached, resolution)
                 payload["cached"] = True
                 self._send(200, _json(payload), "application/json")
                 return
@@ -703,7 +738,7 @@ def handler_for(status):
             payload["account"] = account
             payload["cached"] = False
             CACHE.set("compare", key, dict(payload))
-            self._send(200, _json(payload), "application/json")
+            self._send(200, _json(present_compare(payload, resolution)), "application/json")
 
         def _open_ledger(self, sample):
             if sample:

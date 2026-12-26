@@ -1,5 +1,7 @@
 """Self-contained dashboard markup for the read-only serve UI."""
 
+import hashlib
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1d4e89">
@@ -1657,3 +1659,25 @@ document.getElementById("connections-grid").addEventListener("click", async ev=>
 </script>
 </body></html>
 """
+
+
+def _between(text, start, end):
+    begin = text.index(start) + len(start)
+    finish = text.index(end, begin)
+    return text[begin:finish]
+
+
+CSS = _between(PAGE, "<style>", "</style>")
+JS = _between(PAGE, "<script>", "</script>")
+ASSET_HASH = hashlib.sha256((CSS + "\n" + JS).encode()).hexdigest()[:16]
+CSS_PATH = f"/static/dashboard.{ASSET_HASH}.css"
+JS_PATH = f"/static/dashboard.{ASSET_HASH}.js"
+HTML = (
+    PAGE.replace("<style>" + CSS + "</style>",
+                 f'<link rel="stylesheet" href="{CSS_PATH}">', 1)
+    .replace("<script>" + JS + "</script>",
+             f'<script src="{JS_PATH}"></script>', 1)
+)
+CSS_BYTES = CSS.encode()
+JS_BYTES = JS.encode()
+HTML_BYTES = HTML.encode()
