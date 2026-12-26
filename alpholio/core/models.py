@@ -62,6 +62,9 @@ class Event(Record):
     description: str | None = None
     category: str | None = None
     fx_to_base: Annotated[Decimal, Field(gt=0)] | None = None
+    scheme: str | None = None
+    counterparty: str | None = None
+    reference: str | None = None
 
 
 class Batch(Record):
