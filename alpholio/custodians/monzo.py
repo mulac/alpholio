@@ -33,11 +33,25 @@ def transaction(tx, account):
         status = "reversed"
     else:
         status = "posted" if tx["settled"] else "pending"
-    internal = tx.get("scheme") == "uk_pot" or (tx.get("metadata") or {}).get("pot_id")
+    metadata = tx.get("metadata") or {}
+    scheme = tx.get("scheme") or None
+    internal = scheme == "uk_pot" or metadata.get("pot_id")
+    counterparty = None
+    raw_counterparty = tx.get("counterparty")
+    if isinstance(raw_counterparty, dict):
+        counterparty = raw_counterparty.get("name") or raw_counterparty.get("preferred_name") or None
+    elif isinstance(raw_counterparty, str) and raw_counterparty:
+        counterparty = raw_counterparty
+    if not counterparty:
+        raw_merchant = tx.get("merchant")
+        if isinstance(raw_merchant, dict):
+            counterparty = raw_merchant.get("name") or None
+    reference = tx.get("notes") or metadata.get("notes") or metadata.get("reference") or None
     return Event(external_id="tx:" + tx["id"], status=status,
                  kind="pot_transfer" if internal else "bank_transaction",
                  amount=amount, currency="GBP", occurred_at=tx["created"],
-                 description=tx.get("description"), category=tx.get("category"))
+                 description=tx.get("description"), category=tx.get("category"),
+                 scheme=scheme, counterparty=counterparty, reference=reference)
 
 
 class Monzo:

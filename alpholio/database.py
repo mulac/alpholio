@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS event_details(
     manual INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     exclude_locked INTEGER NOT NULL DEFAULT 0,
+    scheme TEXT,
+    counterparty TEXT,
+    reference TEXT,
     PRIMARY KEY(account,external_id),
     FOREIGN KEY(account,external_id) REFERENCES events(account,external_id)
 );
@@ -151,6 +154,9 @@ def migrate(db):
         ("manual", "INTEGER NOT NULL DEFAULT 0"),
         ("note", "TEXT"),
         ("exclude_locked", "INTEGER NOT NULL DEFAULT 0"),
+        ("scheme", "TEXT"),
+        ("counterparty", "TEXT"),
+        ("reference", "TEXT"),
     )
     for name, decl in extras:
         if name not in columns:
@@ -288,15 +294,16 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
                   event.instrument, number(event.quantity))
         old = db.execute("SELECT kind,occurred_at,amount,currency,instrument,quantity "
                          "FROM events WHERE account=? AND external_id=?", identity).fetchone()
-        details = (event.status, event.description, event.category, number(event.fx_to_base))
+        details = (event.status, event.description, event.category, number(event.fx_to_base),
+                   event.scheme, event.counterparty, event.reference)
         flow_type = classify(key[0], event.kind, event.amount, event.category, event.description)
         previous_details = db.execute(
-            "SELECT status,description,category,fx_to_base FROM event_details "
-            "WHERE account=? AND external_id=?", identity
+            "SELECT status,description,category,fx_to_base,scheme,counterparty,reference "
+            "FROM event_details WHERE account=? AND external_id=?", identity
         ).fetchone()
         if old is None:
             db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)", (*identity, run, *values))
-        elif old == values and (previous_details or ("posted", None, None, None)) == details:
+        elif old == values and (previous_details or ("posted", None, None, None, None, None, None)) == details:
             db.execute("UPDATE event_details SET flow_type=? WHERE account=? AND external_id=?",
                        (flow_type, *identity))
             db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
@@ -316,8 +323,9 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
             "FROM event_details WHERE account=? AND external_id=?", identity
         ).fetchone()
         db.execute("INSERT OR REPLACE INTO event_details(account,external_id,status,description,"
-                   "category,fx_to_base,flow_type,excluded,transfer_pair_id,internal_transfer,"
-                   "manual,note,exclude_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "category,fx_to_base,scheme,counterparty,reference,flow_type,excluded,"
+                   "transfer_pair_id,internal_transfer,manual,note,exclude_locked) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (*identity, *details, flow_type, *(prior_flags or (0, None, 0, 0, None, 0))))
         db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
 
