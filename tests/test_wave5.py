@@ -153,7 +153,7 @@ class SavingsAndRealTests(unittest.TestCase):
             Event(external_id="tx:1", kind="deposit", occurred_at=NOW, amount="1000", currency="GBP"),
         ))
         sync(db, mock)
-        prices = load_fixture(("VWRL", "VUSA", "CASH"))
+        prices = load_fixture()
         result = run(db, prices, weights={"VWRL": Decimal(1)}, as_of=date(2026, 1, 2),
                      real=True, cpi="0.025").as_dict()
         self.assertTrue(result["real"])

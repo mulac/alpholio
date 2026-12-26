@@ -63,7 +63,7 @@ def save_sqlite_prices(db, series, *, source):
 
 def sqlite_has_symbols(db, symbols):
     ensure_price_tables(db)
-    wanted = [symbol for symbol in symbols if symbol != "CASH"]
+    wanted = [symbol for symbol in symbols if symbol not in {"CASH", "BOE_CASH"}]
     if not wanted:
         return False
     present = {row[0] for row in db.execute("SELECT DISTINCT symbol FROM market_prices")}
@@ -74,7 +74,7 @@ def load_sqlite_prices(db, symbols, *, currency=BASE):
     ensure_price_tables(db)
     series = {}
     for symbol in symbols:
-        if symbol == "CASH":
+        if symbol in {"CASH", "BOE_CASH"}:
             continue
         rows = db.execute(
             "SELECT date, close_gbp, source FROM market_prices WHERE symbol=? ORDER BY date",
@@ -87,11 +87,12 @@ def load_sqlite_prices(db, symbols, *, currency=BASE):
         item["source"] = "cache"
         item["cached_from"] = rows[-1][2]
         series[symbol] = item
-    if "CASH" in symbols:
+    if "CASH" in symbols or "BOE_CASH" in symbols:
         days = sorted({day for item in series.values() for day in item["closes"]})
         if not days:
             raise PriceError("Empty price series")
-        series["CASH"] = _series("CASH", currency, "cash", {day: Decimal(1) for day in days})
+        from alpholio.macro import cash_series, load_macro
+        series["CASH"] = cash_series(days, load_macro())
         series["CASH"]["source"] = "cache"
     missing = [symbol for symbol in symbols if symbol not in series]
     if missing:
@@ -110,7 +111,7 @@ def cache_coverage(db):
             ticker=symbol if "." in symbol or symbol == "CASH" else f"{symbol}.L",
             symbol=symbol,
             currency="GBP",
-            kind="cash" if symbol == "CASH" else "total_return",
+            kind="cash" if symbol in {"CASH", "BOE_CASH"} else "total_return",
             first_date=first,
             last_date=last,
             row_count=count,

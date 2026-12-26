@@ -116,3 +116,15 @@ def real_xirr(flows, cpi, *, guess=Decimal("0.1")):
     origin = min(day for day, _ in points)
     deflated = [(day, deflate_amount(amount, origin, day, cpi)) for day, amount in points]
     return xirr(deflated, guess=guess)
+
+
+def cpih_real_xirr(flows, snapshot, *, guess=Decimal("0.1")):
+    """XIRR after restating every cash flow with the official CPIH index."""
+    from alpholio.macro import deflate_cpih
+
+    points = [(day, _dec(amount)) for day, amount in flows if _dec(amount) != 0]
+    if not points:
+        return None
+    origin = min(day for day, _ in points)
+    deflated = [(day, deflate_cpih(amount, origin, day, snapshot)) for day, amount in points]
+    return xirr(deflated, guess=guess)

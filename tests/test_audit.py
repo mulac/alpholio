@@ -112,6 +112,9 @@ class YahooAndCacheTests(unittest.TestCase):
         self.assertEqual(yahoo_symbol("VWRL"), "VWRL.L")
         self.assertEqual(yahoo_symbol("VUSA"), "VUSA.L")
         self.assertEqual(yahoo_symbol("CSH2"), "CSH2.L")
+        self.assertEqual(yahoo_symbol("IGLT"), "IGLT.L")
+        self.assertEqual(yahoo_symbol("VWRP"), "VWRP.L")
+        self.assertEqual(yahoo_symbol("VUAG"), "VUAG.L")
         self.assertEqual(yahoo_symbol("VWRL.L"), "VWRL.L")
 
     def test_parser_keeps_gbp_and_converts_pence_only_when_quoted(self):
@@ -159,6 +162,7 @@ class YahooAndCacheTests(unittest.TestCase):
         loaded = load_sqlite_prices(db, ("VWRL", "CASH"))
         self.assertEqual(loaded["VWRL"]["closes"][date(2024, 1, 2)], Decimal("110"))
         self.assertEqual(loaded["CASH"]["closes"][date(2024, 1, 2)], Decimal("1"))
+        self.assertGreaterEqual(loaded["CASH"]["closes"][date(2024, 1, 2)], Decimal("1"))
         chosen, source = resolve_prices(symbols=("VWRL", "CASH"), db=db)
         self.assertEqual(source, "cache")
         self.assertEqual(chosen["VWRL"]["closes"][date(2024, 1, 2)], Decimal("110"))
@@ -251,13 +255,13 @@ class PositionsAndActualTests(unittest.TestCase):
         self.assertIn("ticker", held["positions"][0])
         self.assertIn("weight_pct", held["positions"][0])
         self.assertGreater(Decimal(held["total_value_gbp"]), Decimal("0"))
-        prices = load_fixture(("VWRL", "VUSA", "CASH"))
+        prices = load_fixture()
         compared = compare_strategies(db, prices, as_of=date(2026, 1, 2), price_source="fixture")
         actual = compared["actual_portfolio"]
         self.assertEqual(actual["name"], "Actual portfolio")
         self.assertGreater(Decimal(actual["metrics"]["terminal_value"]), Decimal("0"))
         self.assertIsNotNone(actual["metrics"]["xirr"])
-        self.assertEqual(len(compared["strategies"]), 4)
+        self.assertEqual(len(compared["strategies"]), 5)
 
     def test_http_positions_and_mcp_compare_include_actual(self):
         folder = tempfile.TemporaryDirectory()
