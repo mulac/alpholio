@@ -69,7 +69,8 @@ class McpHttpTests(unittest.TestCase):
             self.assert_no_redirect(status, headers)
             tools = {item["name"] for item in json.loads(raw)["result"]["tools"]}
             self.assertEqual(tools, {"portfolio_overview", "list_cashflows",
-                                     "run_backtest", "provider_status"})
+                                     "run_backtest", "provider_status",
+                                     "compare_strategies"})
 
             status, raw, headers = self.post(path, {
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -108,6 +109,16 @@ class McpHttpTests(unittest.TestCase):
 
             status, raw, headers = self.post(path, {
                 "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "compare_strategies", "arguments": {"sample": True}},
+            })
+            self.assert_no_redirect(status, headers)
+            compared = json.loads(raw)["result"]["structuredContent"]
+            self.assertEqual(len(compared["strategies"]), 4)
+            self.assertIn("best_xirr", compared["ranking"])
+            self.assertTrue(compared["overlay"])
+
+            status, raw, headers = self.post(path, {
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
                 "params": {"name": "provider_status", "arguments": {"sample": True}},
             })
             self.assert_no_redirect(status, headers)

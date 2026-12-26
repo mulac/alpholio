@@ -259,6 +259,32 @@ def sync_provider(settings, provider, *, transports=None):
     return result
 
 
+def sync_all(settings, *, transports=None):
+    """Sync every configured provider and return a secret-free summary."""
+    names = configured_accounts(settings)
+    results = []
+    for name in names:
+        try:
+            item = sync_provider(settings, name, transports=transports)
+            results.append(dict(provider=name, ok=True, message=item.get("message"),
+                                events=item.get("events", 0)))
+        except ConnectionError as exc:
+            results.append(dict(provider=name, ok=False, error=str(exc), events=0))
+        except Exception:
+            results.append(dict(provider=name, ok=False, error="Sync failed", events=0))
+    succeeded = sum(1 for item in results if item["ok"])
+    events = sum(int(item.get("events") or 0) for item in results)
+    if not results:
+        summary = "No configured providers to sync"
+    elif succeeded == len(results):
+        summary = f"Synced {succeeded} provider{'s' if succeeded != 1 else ''} · {events} transactions"
+    else:
+        summary = f"Synced {succeeded}/{len(results)} providers · {events} transactions"
+    return dict(ok=succeeded == len(results), summary=summary,
+                synced=succeeded, failed=len(results) - succeeded, events=events,
+                results=results)
+
+
 def test_provider(settings, provider, *, transports=None):
     transports = transports or {}
     if provider in ("isa", "invest"):

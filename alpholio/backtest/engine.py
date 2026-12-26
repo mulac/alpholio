@@ -276,15 +276,147 @@ def _invest_cash(holdings, cash, prices, day, weights, cost_bps):
 
 
 BROKERS = frozenset({"trading212", "ibkr"})
+DEFAULT_COMPARE = (
+    dict(name="100% VWRL", weights="VWRL:1"),
+    dict(name="100% VUSA", weights="VUSA:1"),
+    dict(name="60/40 VWRL/VUSA", weights="VWRL:0.6,VUSA:0.4"),
+    dict(name="80/20 Global/Cash", weights="VWRL:0.8,CASH:0.2"),
+)
 
 
-def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
-        as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE):
+def ledger_flows(db, *, include_bank_spending=False, include_bank_transfers=False, base=BASE):
     rows = cash_flows(db, base=base)
     selected = rows if include_bank_transfers or include_bank_spending else [
         row for row in rows if row["provider"] in BROKERS
     ] or rows
-    flows = extract_flows(selected, include_bank_spending=include_bank_spending)
+    return rows, extract_flows(selected, include_bank_spending=include_bank_spending)
+
+
+def parse_strategy_list(raw):
+    """Accept 2–4 named allocations from JSON, query text, or the default set."""
+    if raw in (None, "", []):
+        items = [dict(item) for item in DEFAULT_COMPARE]
+    elif isinstance(raw, str):
+        items = []
+        for chunk in raw.split(";"):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if "|" in chunk:
+                name, weights = chunk.split("|", 1)
+            elif "=" in chunk and ":" in chunk.split("=", 1)[1]:
+                name, weights = chunk.split("=", 1)
+            else:
+                name, weights = chunk, chunk
+            items.append(dict(name=name.strip(), weights=weights.strip()))
+    elif isinstance(raw, (list, tuple)):
+        items = []
+        for entry in raw:
+            if isinstance(entry, str):
+                items.append(dict(name=entry, weights=entry))
+            elif isinstance(entry, dict):
+                name = str(entry.get("name") or "").strip()
+                weights = entry.get("weights")
+                if weights is None:
+                    raise ValueError("Each strategy needs weights")
+                if isinstance(weights, dict):
+                    weights = ",".join(f"{key}:{value}" for key, value in weights.items())
+                items.append(dict(name=name or str(weights), weights=str(weights)))
+            else:
+                raise ValueError("Invalid strategy")
+    else:
+        raise ValueError("Invalid strategy list")
+    if not 2 <= len(items) <= 4:
+        raise ValueError("Compare 2 to 4 strategies")
+    parsed = []
+    seen = set()
+    for item in items:
+        name = item["name"] or item["weights"]
+        if name in seen:
+            raise ValueError("Strategy names must be unique")
+        seen.add(name)
+        parsed.append(dict(name=name, weights=parse_weights(item["weights"])))
+    return parsed
+
+
+def _with_drawdown(series):
+    peak = None
+    out = []
+    for point in series:
+        level = Decimal(point.get("index") or point["nav"])
+        peak = level if peak is None or level > peak else peak
+        drawdown = (level / peak - 1) if peak else Decimal(0)
+        out.append(dict(point, drawdown=number(drawdown)))
+    return out
+
+
+def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost_bps=0,
+                       as_of=None, include_bank_spending=False, include_bank_transfers=False,
+                       base=BASE):
+    """Replay the same cash-flow ledger against 2–4 named allocations."""
+    specs = parse_strategy_list(strategies)
+    rows, flows = ledger_flows(
+        db, include_bank_spending=include_bank_spending,
+        include_bank_transfers=include_bank_transfers, base=base,
+    )
+    needed = set()
+    prepared = []
+    for spec in specs:
+        strategy = Strategy(weights=spec["weights"], rebalance=rebalance, cost_bps=cost_bps)
+        weights = strategy.normalised()
+        needed.update(weights)
+        prepared.append((spec["name"], strategy, weights))
+    missing = [symbol for symbol in needed if symbol not in prices]
+    if missing:
+        raise PriceError("Missing price series")
+    chosen = {symbol: prices[symbol] for symbol in needed}
+    books = []
+    for name, strategy, weights in prepared:
+        simulated = simulate(flows, chosen, strategy, as_of=as_of)
+        metrics = dict(simulated["metrics"])
+        terminal = Decimal(metrics["terminal_value"])
+        contributed = Decimal(metrics["net_contributions"])
+        metrics["net_profit"] = number(terminal - contributed)
+        series = _with_drawdown(simulated["series"])
+        books.append(dict(
+            name=name,
+            weights={symbol: number(weight) for symbol, weight in weights.items()},
+            metrics=metrics,
+            series=series,
+            holdings=simulated["holdings"],
+            cash=simulated["cash"],
+        ))
+    ranked_xirr = [book for book in books if book["metrics"]["xirr"] is not None]
+    best_xirr = max(ranked_xirr, key=lambda book: Decimal(book["metrics"]["xirr"]))["name"] if ranked_xirr else None
+    lowest_dd = max(books, key=lambda book: Decimal(book["metrics"]["max_drawdown"]))["name"]
+    dates = [point["date"] for point in books[0]["series"]]
+    overlay = []
+    indexed = [{point["date"]: point for point in book["series"]} for book in books]
+    for day in dates:
+        overlay.append(dict(
+            date=day,
+            values={book["name"]: indexed[i][day]["nav"] for i, book in enumerate(books)
+                    if day in indexed[i]},
+        ))
+    as_of_day = as_of or date.fromisoformat(books[0]["series"][-1]["date"])
+    return dict(
+        as_of=as_of_day.isoformat(),
+        currency=base,
+        strategies=books,
+        ranking=dict(best_xirr=best_xirr, lowest_max_drawdown=lowest_dd),
+        overlay=overlay,
+        cash_flows=dict(monthly=breakdown(rows, grain="month"),
+                        annual=breakdown(rows, grain="year"),
+                        count=len(rows)),
+    )
+
+
+def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
+        as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE):
+    rows, flows = ledger_flows(
+        db, include_bank_spending=include_bank_spending,
+        include_bank_transfers=include_bank_transfers, base=base,
+    )
     strategy = Strategy(weights=weights, rebalance=rebalance, cost_bps=cost_bps)
     bench = Strategy(weights={benchmark: Decimal(1)}, rebalance=rebalance, cost_bps=cost_bps)
     needed = set(strategy.normalised()) | {benchmark}

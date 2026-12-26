@@ -1,7 +1,14 @@
 """Self-contained dashboard markup for the read-only serve UI."""
 
-PAGE = """<!DOCTYPE html>
+PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1d4e89">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Alpholio">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>Alpholio</title>
 <style>
 :root{--bg:#f4f1ea;--ink:#1c1915;--muted:#5c564c;--line:#d7d0c4;--card:#fffdf8;--ok:#1f7a4d;--bad:#9b2c2c;--accent:#1d4e89;--chip:#efe8dc;--in:#1f7a4d;--out:#9b2c2c;--bench:#8a5a12;--contrib:#8a8175;--tip:#1c1915;--tipink:#fffdf8}
@@ -56,7 +63,29 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .pill{background:var(--card);border:1px solid var(--line);padding:.35rem .65rem;border-radius:999px;font-size:.9rem}
 #import-panel form{align-items:stretch}
 #import-panel input[type=file]{width:100%}
-@media (max-width:40rem){header,main{padding:.85rem} table{min-width:28rem} nav a{flex:1 1 auto;text-align:center} svg.chart{height:210px}}
+.progress{height:.85rem;background:var(--chip);border:1px solid var(--line);margin:.45rem 0 .7rem}
+.progress>span{display:block;height:100%;background:var(--accent);max-width:100%}
+.stack-cards{display:none}
+.flow-card,.month-card{background:var(--card);border:1px solid var(--line);padding:.7rem .8rem}
+.flow-card strong,.month-card strong{display:block;font-size:1.05rem}
+.kv{display:grid;grid-template-columns:7.5rem 1fr;gap:.15rem .5rem;font-size:.92rem;margin-top:.35rem}
+.kv span:nth-child(odd){color:var(--muted)}
+.rank-best{background:color-mix(in srgb, var(--ok) 16%, var(--card))}
+.rank-dd{outline:2px solid var(--ok)}
+.strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.7rem;margin:.6rem 0}
+.strategy-grid input{width:100%}
+.sync-all{min-height:2.75rem}
+#sync-all-status{max-width:72rem;margin:0 auto;padding:0 1rem}
+.card strong{overflow-wrap:anywhere}
+@media (max-width: 640px){
+  header,main{padding:.85rem}
+  #sync-all-status{padding:0 .85rem}
+  table{min-width:0}
+  nav a{flex:1 1 auto;text-align:center}
+  svg.chart{height:210px}
+  .desktop-table{display:none}
+  .stack-cards{display:grid;gap:.6rem}
+}
 </style></head><body>
 <div id="sample-banner" class="banner" role="status">
   <div><strong>Sample data</strong> — preview only. Sample figures stay in memory. CSV import still writes to your real ledger.</div>
@@ -65,10 +94,13 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 <header>
   <div><h1>Alpholio</h1><p class="muted">Cash-flow ledger and backtests. Amounts stay on this host.</p></div>
   <nav>
-    <a href="#overview">Overview</a><a href="#connections">Connections</a><a href="#import">Import CSV</a>
+    <a href="#overview">Overview</a><a href="#isa">ISA</a><a href="#connections">Connections</a><a href="#import">Import CSV</a>
     <a href="#providers">Providers</a><a href="#flows">Cash flows</a><a href="#backtest">Backtest</a>
+    <a href="#compare-strategies">Compare</a><a href="#planner">Planner</a>
+    <button type="button" class="sync-all" id="sync-all">Sync all</button>
   </nav>
 </header>
+<p class="status-line" id="sync-all-status"></p>
 <main>
   <section id="overview"><h2>Overview</h2>
     <div class="hero" id="sample-cta">
@@ -81,6 +113,12 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
     <h2>Monthly net cash flow</h2>
     <div class="legend"><span><i class="swatch" style="background:var(--in)"></i>Inflows</span><span><i class="swatch" style="background:var(--out)"></i>Outflows</span></div>
     <div class="chart-wrap"><svg id="cashflow-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Monthly net cash flow"></svg><div class="tooltip" id="cashflow-tip"></div></div>
+  </section>
+  <section id="isa"><h2>UK ISA allowance</h2>
+    <p class="muted">Subscriptions into the Trading 212 ISA count toward the £20,000 tax-year allowance (6 April to 5 April).</p>
+    <div id="isa-cards" class="grid"></div>
+    <div class="progress" id="isa-progress" aria-hidden="true"><span id="isa-progress-bar" style="width:0"></span></div>
+    <div class="pills" id="pace-pills"></div>
   </section>
   <section id="connections"><h2>Connections</h2>
     <p class="muted">Save provider credentials on this host. Existing environment or Kubernetes secrets still win and show as configured via environment. Secrets are never shown again after saving.</p>
@@ -107,7 +145,9 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
       <div id="csv-preview-box"></div>
     </div>
   </section>
-  <section id="providers"><h2>Provider sync health</h2><div id="health"></div></section>
+  <section id="providers"><h2>Provider sync health</h2>
+    <div class="hero"><button type="button" id="sync-all-providers">Sync all</button><span class="muted">Refresh every configured provider in one tap.</span></div>
+    <div id="health"></div></section>
   <section id="flows"><h2>Cash-flow timeline</h2><div id="flows-table"></div>
     <h2>Monthly breakdown</h2><div id="monthly"></div></section>
   <section id="backtest"><h2>Backtest scenario runner</h2>
@@ -136,21 +176,78 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
     <div class="chart-wrap"><svg id="drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Drawdown from peak"></svg><div class="tooltip" id="drawdown-tip"></div></div>
     <div id="compare"></div>
   </section>
+  <section id="compare-strategies"><h2>Compare Strategies</h2>
+    <p class="muted">Replay the same cash-flow ledger against four allocations. Edit weights, then compare.</p>
+    <div class="strategy-grid" id="strategy-editors">
+      <label>100% VWRL <input data-strategy="0" data-name="100% VWRL" value="VWRL:1"></label>
+      <label>100% VUSA <input data-strategy="1" data-name="100% VUSA" value="VUSA:1"></label>
+      <label>60/40 VWRL/VUSA <input data-strategy="2" data-name="60/40 VWRL/VUSA" value="VWRL:0.6,VUSA:0.4"></label>
+      <label>80/20 Global/Cash <input data-strategy="3" data-name="80/20 Global/Cash" value="VWRL:0.8,CASH:0.2"></label>
+    </div>
+    <div class="hero"><button type="button" id="run-compare">Compare strategies</button></div>
+    <p class="status-line" id="compare-status"></p>
+    <div class="legend" id="compare-legend"></div>
+    <div class="chart-wrap"><svg id="compare-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Strategy comparison"></svg><div class="tooltip" id="compare-tip"></div></div>
+    <div id="compare-table"></div>
+  </section>
+  <section id="planner"><h2>Long-Term Trajectory / Milestone Planner</h2>
+    <p class="muted">Real-terms compounding from your current portfolio. Adjust the monthly amount, expected return and target.</p>
+    <form id="planner-form">
+      <label>Starting portfolio (£) <input name="start" id="plan-start" type="number" min="0" step="any" value="0"></label>
+      <label>Monthly contribution (£) <input name="monthly" id="plan-monthly" type="number" min="0" step="any" value="500"></label>
+      <label>Expected real annual return
+        <select name="rate" id="plan-rate">
+          <option value="0.04">4%</option>
+          <option value="0.05">5%</option>
+          <option value="0.06" selected>6%</option>
+          <option value="0.07">7%</option>
+          <option value="0.08">8%</option>
+        </select>
+      </label>
+      <label>Target milestone
+        <select name="target" id="plan-target">
+          <option value="500000">£500k</option>
+          <option value="1000000" selected>£1M</option>
+          <option value="3500000">£3.5M</option>
+        </select>
+      </label>
+      <button type="submit">Project trajectory</button>
+    </form>
+    <div id="planner-cards" class="grid"></div>
+    <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Compounding trajectory"></svg><div class="tooltip" id="planner-tip"></div></div>
+  </section>
 </main>
 <script>
 const gbp = n => n==null || n==="" ? "—" : Number(n).toLocaleString("en-GB",{style:"currency",currency:"GBP"});
 const pct = n => n==null || n==="" ? "—" : (Number(n)*100).toFixed(2) + "%";
-const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\\.\\d+/, "").replace("+00:00"," UTC");
+const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\.\d+/, "").replace("+00:00"," UTC");
 let sampleMode = false;
 function qs(){ return sampleMode ? "sample=1" : ""; }
 function withSample(path){
   if(!sampleMode) return path;
   return path + (path.includes("?") ? "&" : "?") + "sample=1";
 }
-function table(headers, rows){
-  return "<div class=scroll><table><thead><tr>"+headers.map(h=>"<th>"+h+"</th>").join("")+"</tr></thead><tbody>"+
+function table(headers, rows, mobile){
+  return "<div class='scroll"+(mobile?" desktop-table":"")+"'><table><thead><tr>"+headers.map(h=>"<th>"+h+"</th>").join("")+"</tr></thead><tbody>"+
     (rows.length? rows.map(r=>"<tr>"+r.map(c=>"<td>"+c+"</td>").join("")+"</tr>").join("") :
      "<tr><td colspan="+headers.length+">None yet.</td></tr>")+"</tbody></table></div>";
+}
+function cards(items, kind){
+  if(!items.length) return "<div class='stack-cards'><article class='"+kind+"'><span class=muted>None yet.</span></article></div>";
+  return "<div class=stack-cards>"+items.join("")+"</div>";
+}
+function flowCards(rows){
+  return cards(rows.map(f=>"<article class=flow-card><strong>"+gbp(f.amount_base)+"</strong><span class=muted>"+esc(f.flow_type)+" · "+esc(f.provider)+"/"+esc(f.label)+"</span><div class=kv><span>When</span><span>"+when(f.occurred_at)+"</span><span>Native</span><span>"+esc(f.amount)+" "+esc(f.currency)+"</span><span>Detail</span><span>"+esc(f.description||f.kind)+"</span></div></article>"), "flow-card");
+}
+function monthCards(months){
+  return cards(months.map(([m,v])=>"<article class=month-card><strong>"+esc(m)+"</strong><div class=kv><span>Deposit</span><span>"+gbp(v.deposit||0)+"</span><span>Withdrawal</span><span>"+gbp(v.withdrawal||0)+"</span><span>Dividend</span><span>"+gbp(v.dividend||0)+"</span><span>Interest</span><span>"+gbp(v.interest||0)+"</span><span>Fee</span><span>"+gbp(v.fee||0)+"</span><span>Spending</span><span>"+gbp(v.spending||0)+"</span><span>Transfer</span><span>"+gbp(v.transfer||0)+"</span></div></article>"), "month-card");
+}
+function accountCards(accounts){
+  return cards((accounts||[]).map(a=>"<article class=flow-card><strong>"+esc(a.provider)+"/"+esc(a.label)+"</strong><div class=kv><span>Total</span><span>"+gbp(a.total)+"</span><span>Cash</span><span>"+gbp(a.cash)+"</span><span>Investments</span><span>"+gbp(a.investments)+"</span><span>Observed</span><span>"+when(a.observed_at)+"</span></div></article>"), "flow-card");
+}
+function yearsLabel(value){
+  if(value==null || value==="") return "Not reached";
+  return Number(value).toFixed(2);
 }
 function setSample(on){
   sampleMode = !!on;
@@ -273,20 +370,24 @@ async function load(){
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
-    overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]));
+    overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
   document.getElementById("health").innerHTML = table(
     ["Provider","Label","Status","Last success","Last error","Events"],
     providers.providers.map(p=>[p.provider,p.label,"<span class="+p.status+">"+p.status+"</span>",
       when(p.last_success_at), p.last_error||"—", p.events]));
+  const recent = flows.cash_flows.slice(-80).reverse();
   document.getElementById("flows-table").innerHTML = table(
     ["When","Provider","Type","Native","GBP","Description"],
-    flows.cash_flows.slice(-80).reverse().map(f=>[when(f.occurred_at),f.provider+"/"+f.label,f.flow_type,
-      f.amount+" "+f.currency, f.amount_base||"—", f.description||f.kind]));
+    recent.map(f=>[when(f.occurred_at),f.provider+"/"+f.label,f.flow_type,
+      f.amount+" "+f.currency, f.amount_base||"—", f.description||f.kind]), true) + flowCards(recent);
   const months = Object.entries(overview.monthly||{});
   document.getElementById("monthly").innerHTML = table(
     ["Month","Deposit","Withdrawal","Dividend","Interest","Fee","Spending","Transfer"],
-    months.map(([m,v])=>[m,v.deposit||"0",v.withdrawal||"0",v.dividend||"0",v.interest||"0",v.fee||"0",v.spending||"0",v.transfer||"0"]));
+    months.map(([m,v])=>[m,v.deposit||"0",v.withdrawal||"0",v.dividend||"0",v.interest||"0",v.fee||"0",v.spending||"0",v.transfer||"0"]), true) + monthCards(months);
   barChart(document.getElementById("cashflow-chart"), document.getElementById("cashflow-tip"), monthFlows(overview.monthly));
+  const total = (overview.accounts||[]).reduce((sum,a)=>sum+Number(a.total||0),0);
+  if(total) document.getElementById("plan-start").value = String(Math.round(total));
+  await loadPlanning();
 }
 async function runBacktest(ev){
   if(ev) ev.preventDefault();
@@ -328,6 +429,7 @@ document.getElementById("preview-sample").onclick = async ()=>{
   setSample(true);
   await load();
   await runBacktest();
+  await runCompare();
 };
 document.getElementById("exit-sample").onclick = async ()=>{
   setSample(false);
@@ -335,6 +437,8 @@ document.getElementById("exit-sample").onclick = async ()=>{
   document.getElementById("compare").innerHTML = "";
   document.getElementById("chart").innerHTML = "";
   document.getElementById("drawdown-chart").innerHTML = "";
+  document.getElementById("compare-table").innerHTML = "";
+  document.getElementById("compare-chart").innerHTML = "";
   await load();
 };
 async function sendCsv(dry){
@@ -359,7 +463,142 @@ async function sendCsv(dry){
 }
 document.getElementById("csv-preview").onclick = ()=>sendCsv(true);
 document.getElementById("csv-form").addEventListener("submit", ev=>{ ev.preventDefault(); sendCsv(false); });
-load().catch(err=>{document.getElementById("cards").innerHTML="<p class=err>Ledger unavailable.</p>";});
+const COMPARE_COLORS = ["#1d4e89","#8a5a12","#1f7a4d","#9b2c2c"];
+function compareChart(svg, tip, overlay, names){
+  if(!overlay.length){ svg.innerHTML=""; return; }
+  const series = names.map(name=>overlay.map(p=>Number((p.values||{})[name]||0)));
+  const flat = series.flat();
+  const min = Math.min(...flat,0), max = Math.max(...flat,1);
+  const x = i => 36 + i*(568/Math.max(overlay.length-1,1));
+  const y = v => 210 - ((v-min)/(max-min||1))*180;
+  const poly = (vals,color) => "<polyline fill='none' stroke='"+color+"' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
+  const points = overlay.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>"+names.map(name=>name+" "+gbp((p.values||{})[name])).join("<br>")}));
+  const paint = (pt, idx, cross) => {
+    svg.innerHTML = names.map((name,i)=>poly(series[i], COMPARE_COLORS[i%COMPARE_COLORS.length])).join("")
+      + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
+  };
+  paint(null,-1,false);
+  bindChart(svg, tip, points, paint);
+}
+function plannerChart(svg, tip, curve, target){
+  if(!curve.length){ svg.innerHTML=""; return; }
+  const vals = curve.map(p=>Number(p.value||0));
+  const min = Math.min(...vals,0), max = Math.max(...vals, Number(target||0), 1);
+  const x = i => 36 + i*(568/Math.max(curve.length-1,1));
+  const y = v => 210 - ((v-min)/(max-min||1))*180;
+  const points = curve.map((p,i)=>({x:x(i), tip:"<strong>Year "+p.year+"</strong><br>"+gbp(p.value)}));
+  const paint = (pt, idx, cross) => {
+    const line = "<polyline fill='none' stroke='var(--accent)' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
+    const goal = target ? "<line x1='36' x2='604' y1='"+y(Number(target))+"' y2='"+y(Number(target))+"' stroke='var(--bench)' stroke-dasharray='5 4'/>" : "";
+    svg.innerHTML = goal + line + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
+  };
+  paint(null,-1,false);
+  bindChart(svg, tip, points, paint);
+}
+async function loadPlanning(){
+  const data = await fetch(withSample("/api/planning")).then(r=>r.json());
+  const isa = data.isa || {};
+  const used = Math.min(Number(isa.used_ratio||0)*100, 100);
+  document.getElementById("isa-cards").innerHTML = [
+    ["Tax year", isa.tax_year||"—"],
+    ["Contributed", gbp(isa.contributed)],
+    ["Remaining", gbp(isa.remaining)],
+    ["Days left", isa.days_left==null?"—":isa.days_left]
+  ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  document.getElementById("isa-progress-bar").style.width = used.toFixed(1)+"%";
+  const pace = data.pace || {};
+  document.getElementById("pace-pills").innerHTML = [
+    ["3-month avg", gbp(pace.avg_3m)+"/mo"],
+    ["6-month avg", gbp(pace.avg_6m)+"/mo"],
+    ["12-month avg", gbp(pace.avg_12m)+"/mo"]
+  ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
+  if(pace.avg_12m && Number(pace.avg_12m)>0) document.getElementById("plan-monthly").value = String(Math.round(Number(pace.avg_12m)));
+  if(data.portfolio && Number(data.portfolio.value)>0) document.getElementById("plan-start").value = String(Math.round(Number(data.portfolio.value)));
+  renderProjection(data.projection);
+}
+function renderProjection(body){
+  if(!body) return;
+  document.getElementById("planner-cards").innerHTML = [
+    ["Years to target", yearsLabel(body.years)],
+    ["Months", body.months==null?"—":body.months],
+    ["Projected value", gbp(body.terminal)],
+    ["Target", gbp(body.target)]
+  ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  plannerChart(document.getElementById("planner-chart"), document.getElementById("planner-tip"), body.curve||[], body.target);
+}
+async function runCompare(){
+  const status = document.getElementById("compare-status");
+  const strategies = [...document.querySelectorAll("#strategy-editors input")].map(input=>({
+    name: input.getAttribute("data-name"), weights: input.value
+  }));
+  status.className = "status-line muted"; status.textContent = "Comparing…";
+  const res = await fetch(withSample("/api/backtest/compare"), {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({strategies, sample: sampleMode})
+  });
+  const body = await res.json();
+  if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—");
+  const names = body.strategies.map(s=>s.name);
+  document.getElementById("compare-legend").innerHTML = names.map((name,i)=>"<span><i class=swatch style='background:"+COMPARE_COLORS[i%COMPARE_COLORS.length]+"'></i>"+esc(name)+"</span>").join("");
+  compareChart(document.getElementById("compare-chart"), document.getElementById("compare-tip"), body.overlay||[], names);
+  const best = body.ranking.best_xirr, low = body.ranking.lowest_max_drawdown;
+  const rows = body.strategies.map(s=>{
+    const m = s.metrics;
+    const marks = [];
+    if(s.name===best) marks.push("best XIRR");
+    if(s.name===low) marks.push("lowest drawdown");
+    return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(m.terminal_value), gbp(m.net_profit), pct(m.xirr), pct(m.twr), pct(m.max_drawdown)];
+  });
+  document.getElementById("compare-table").innerHTML = table(
+    ["Strategy","Final value","Net profit","XIRR","TWR","Max drawdown"], rows, true) + cards(body.strategies.map(s=>{
+      const m = s.metrics;
+      const marks = [];
+      if(s.name===best) marks.push("best XIRR");
+      if(s.name===low) marks.push("lowest drawdown");
+      return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
+    }), "flow-card");
+  [...document.querySelectorAll("#compare-table tbody tr")].forEach((tr,i)=>{
+    const name = body.strategies[i].name;
+    if(name===best) tr.classList.add("rank-best");
+    if(name===low) tr.querySelector("td:last-child").classList.add("rank-dd");
+  });
+}
+async function runPlanner(ev){
+  if(ev) ev.preventDefault();
+  const q = new URLSearchParams({
+    start: document.getElementById("plan-start").value || "0",
+    monthly: document.getElementById("plan-monthly").value || "0",
+    rate: document.getElementById("plan-rate").value,
+    target: document.getElementById("plan-target").value
+  });
+  const body = await fetch("/api/projection?"+q.toString()).then(r=>r.json());
+  if(body.error){ document.getElementById("planner-cards").innerHTML = "<p class=err>"+esc(body.error)+"</p>"; return; }
+  renderProjection(body);
+}
+async function syncAll(){
+  const statusIds = ["sync-all-status"];
+  statusIds.forEach(id=>setStatus(id, "Syncing all providers…", null));
+  try{
+    const result = await api("/api/connections/sync-all",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    setStatus("sync-all-status", result.summary || "Sync complete.", result.synced ? true : (result.ok ? null : false));
+    await load();
+  }catch(err){ setStatus("sync-all-status", err.message, false); }
+}
+document.getElementById("run-compare").onclick = ()=>runCompare().catch(err=>{
+  document.getElementById("compare-status").innerHTML = "<span class=err>"+esc(err.message||"Compare failed")+"</span>";
+});
+document.getElementById("planner-form").addEventListener("submit", runPlanner);
+["plan-start","plan-monthly","plan-rate","plan-target"].forEach(id=>{
+  document.getElementById(id).addEventListener("change", ()=>runPlanner());
+});
+document.getElementById("sync-all").onclick = syncAll;
+document.getElementById("sync-all-providers").onclick = syncAll;
+load().then(()=>{
+  const status = document.getElementById("compare-status");
+  status.className = "status-line muted";
+  status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";
+}).catch(err=>{document.getElementById("cards").innerHTML="<p class=err>Ledger unavailable.</p>";});
 loadConnections().catch(()=>{document.getElementById("connections-grid").innerHTML="<p class=err>Connections unavailable.</p>";});
 
 function sourceLabel(source){

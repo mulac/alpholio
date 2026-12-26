@@ -1,5 +1,6 @@
 """Read-only HTTP dashboard, JSON API and health probes for a long-running process."""
 
+import gzip
 import json
 import secrets
 import threading
@@ -12,11 +13,19 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from alpholio.backtest.engine import parse_weights, run
+from alpholio.assets import (
+    FAVICON_ICO,
+    ICON_192,
+    ICON_512,
+    ICON_SVG,
+    manifest_bytes,
+)
+from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
 from alpholio.backtest.prices import PriceError, load_prices
 from alpholio.connection_actions import (
     public_connections,
     save_oauth_meta,
+    sync_all,
     sync_provider,
     test_provider,
 )
@@ -34,6 +43,7 @@ from alpholio.dashboard import PAGE
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
+from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
 from alpholio.sample import build_sample_db, is_sample
 from alpholio.sync import ingest_configured, prepare_storage
 
@@ -41,6 +51,8 @@ MAX_BODY = 32 * 1024
 OAUTH_TTL = 600
 CALLBACK_PATH = "/auth/monzo/callback"
 MCP_PATHS = {"/mcp", "/mcp/"}
+NO_GZIP_PATHS = {"/healthz", "/readyz", "/mcp", "/mcp/"}
+GZIP_MIN = 512
 
 
 def ready(settings):
@@ -178,12 +190,20 @@ def handler_for(status):
 
         def _send(self, code, body, content_type, extra=None):
             payload = body.encode() if isinstance(body, str) else body
+            extra = dict(extra or {})
+            path = urlsplit(self.path).path
+            accept = (self.headers.get("Accept-Encoding") or "").lower()
+            if (path not in NO_GZIP_PATHS and "gzip" in accept and len(payload) >= GZIP_MIN
+                    and "Content-Encoding" not in extra):
+                payload = gzip.compress(payload, compresslevel=6)
+                extra["Content-Encoding"] = "gzip"
+                extra["Vary"] = "Accept-Encoding"
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", str(len(payload)))
-            for key, value in (extra or {}).items():
+            for key, value in extra.items():
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(payload)
@@ -235,6 +255,21 @@ def handler_for(status):
                 return
             if path in MCP_PATHS:
                 self._mcp_get()
+                return
+            if path == "/manifest.webmanifest":
+                self._send(200, manifest_bytes(), "application/manifest+json")
+                return
+            if path == "/favicon.ico":
+                self._send(200, FAVICON_ICO, "image/x-icon")
+                return
+            if path in {"/icon.svg", "/favicon.svg"}:
+                self._send(200, ICON_SVG, "image/svg+xml; charset=utf-8")
+                return
+            if path == "/icon-192.png":
+                self._send(200, ICON_192, "image/png")
+                return
+            if path == "/icon-512.png":
+                self._send(200, ICON_512, "image/png")
                 return
             try:
                 sample = is_sample(query)
@@ -291,6 +326,33 @@ def handler_for(status):
                         payload["sample"] = sample
                         self._send(200, _json(payload), "application/json")
                         return
+                    if path == "/api/backtest/compare":
+                        self._compare(db, sample, query)
+                        return
+                    if path in {"/api/isa", "/api/planning"}:
+                        as_of = query.get("as_of", [None])[0]
+                        day = date.fromisoformat(as_of) if as_of else (
+                            sample_as_of(db) if sample else None)
+                        configured = () if sample else configured_accounts(status.settings)
+                        payload = planning_snapshot(db, configured, as_of=day, sample=sample)
+                        if path == "/api/isa":
+                            self._send(200, _json(dict(
+                                sample=sample, isa=payload["isa"], pace=payload["pace"],
+                                as_of=payload["as_of"],
+                            )), "application/json")
+                        else:
+                            self._send(200, _json(payload), "application/json")
+                        return
+                    if path == "/api/projection":
+                        start = (query.get("start") or ["0"])[0]
+                        monthly = (query.get("monthly") or ["0"])[0]
+                        rate = (query.get("rate") or query.get("annual_rate") or ["0.06"])[0]
+                        target = (query.get("target") or [None])[0]
+                        payload = project_wealth(start=start, monthly=monthly,
+                                                 annual_rate=rate, target=target)
+                        payload["sample"] = sample
+                        self._send(200, _json(payload), "application/json")
+                        return
                 finally:
                     if db is not None:
                         db.close()
@@ -310,6 +372,15 @@ def handler_for(status):
             if not self._require_csrf():
                 return
             try:
+                if path == "/api/backtest/compare":
+                    self._compare_post()
+                    return
+                if path == "/api/projection":
+                    self._projection_post()
+                    return
+                if path == "/api/connections/sync-all":
+                    self._sync_all()
+                    return
                 if path.startswith("/api/connections/"):
                     self._mutate_connection(path, save=True)
                     return
@@ -339,6 +410,66 @@ def handler_for(status):
                 self._json_error(503, "unavailable")
                 return
             self._send(404, "not found\n", "text/plain; charset=utf-8")
+
+        def _compare(self, db, sample, query, body=None):
+            body = body or {}
+            raw = body.get("strategies")
+            if raw is None:
+                raw = (query.get("strategies") or [None])[0]
+            specs = parse_strategy_list(raw)
+            rebalance = body.get("rebalance") or (query.get("rebalance") or ["on_flow"])[0]
+            cost_bps = int(body.get("cost_bps") if body.get("cost_bps") is not None
+                           else (query.get("cost_bps") or ["0"])[0])
+            as_of = body.get("as_of") or query.get("as_of", [None])[0]
+            live_flag = body.get("live")
+            if live_flag is None:
+                live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
+            else:
+                live = str(live_flag).lower() in {"1", "true", "yes"}
+            symbols = ["CASH"]
+            for spec in specs:
+                symbols.extend(spec["weights"])
+            prices = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live)
+            payload = compare_strategies(
+                db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
+                as_of=date.fromisoformat(as_of) if as_of else None,
+            )
+            payload["sample"] = sample
+            self._send(200, _json(payload), "application/json")
+
+        def _open_ledger(self, sample):
+            if sample:
+                return build_sample_db()
+            prepare_storage(status.settings)
+            return connect(status.settings.db)
+
+        def _compare_post(self):
+            query = parse_qs(urlsplit(self.path).query)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self._read_json() if length else {}
+            sample = is_sample(query) or bool(body.get("sample"))
+            db = self._open_ledger(sample)
+            try:
+                self._compare(db, sample, query, body)
+            finally:
+                db.close()
+
+        def _projection_post(self):
+            body = self._read_json()
+            payload = project_wealth(
+                start=body.get("start") or 0,
+                monthly=body.get("monthly") or 0,
+                annual_rate=body.get("rate") or body.get("annual_rate") or "0.06",
+                target=body.get("target"),
+            )
+            self._send(200, _json(payload), "application/json")
+
+        def _sync_all(self):
+            prepare_storage(status.settings)
+            transports = getattr(status, "transports", None)
+            with status.lock:
+                result = sync_all(status.settings, transports=transports)
+            self._send(200, _json(result), "application/json")
 
         def _mutate_connection(self, path, *, save):
             parts = [item for item in path.split("/") if item]
