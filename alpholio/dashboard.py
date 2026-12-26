@@ -11,47 +11,46 @@ PAGE = r"""<!DOCTYPE html>
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>Alpholio</title>
 <style>
-:root{--bg:#f4f1ea;--ink:#1c1915;--muted:#5c564c;--line:#d7d0c4;--card:#fffdf8;--ok:#1f7a4d;--bad:#9b2c2c;--accent:#1d4e89;--chip:#efe8dc;--in:#1f7a4d;--out:#9b2c2c;--bench:#8a5a12;--contrib:#8a8175;--tip:#1c1915;--tipink:#fffdf8}
-@media (prefers-color-scheme:dark){:root{--bg:#141311;--ink:#f3efe6;--muted:#b3aa9c;--line:#3a342c;--card:#1d1b18;--ok:#6fbf8d;--bad:#e08a8a;--accent:#8cb4e0;--chip:#2a261f;--in:#6fbf8d;--out:#e08a8a;--bench:#e0b15a;--contrib:#9a9184;--tip:#f3efe6;--tipink:#141311}}
-*{box-sizing:border-box} body{margin:0;font:16px/1.45 "Iowan Old Style",Georgia,serif;background:var(--bg);color:var(--ink)}
+:root,html[data-theme="light"]{--bg:#f4f1ea;--ink:#1c1915;--muted:#5c564c;--line:#d7d0c4;--card:#fffdf8;--ok:#1f7a4d;--bad:#9b2c2c;--accent:#1d4e89;--chip:#efe8dc;--in:#1f7a4d;--out:#9b2c2c;--bench:#8a5a12;--contrib:#8a8175;--tip:#1c1915;--tipink:#fffdf8;--btnink:#fff;--series1:#1d4e89;--series2:#8a5a12;--series3:#1f7a4d;--series4:#9b2c2c;--banner:#8a5a12;color-scheme:light}
+html[data-theme="dark"]{--bg:#141311;--ink:#f3efe6;--muted:#b3aa9c;--line:#3a342c;--card:#1d1b18;--ok:#6fbf8d;--bad:#e08a8a;--accent:#8cb4e0;--chip:#2a261f;--in:#6fbf8d;--out:#e08a8a;--bench:#e0b15a;--contrib:#9a9184;--tip:#f3efe6;--tipink:#141311;--btnink:#141311;--series1:#8cb4e0;--series2:#e0b15a;--series3:#6fbf8d;--series4:#e08a8a;--banner:#c4923a;color-scheme:dark}
+*{box-sizing:border-box} html,body{max-width:100%;overflow-x:hidden} body{margin:0;font:16px/1.45 "Iowan Old Style",Georgia,serif;background:var(--bg);color:var(--ink)}
 header,main{max-width:72rem;margin:0 auto;padding:1rem}
 header{display:flex;justify-content:space-between;gap:1rem;align-items:end;border-bottom:1px solid var(--line);flex-wrap:wrap}
 h1{margin:0;font-size:1.8rem} h2{margin:1.4rem 0 .6rem;font-size:1.15rem} h3{margin:.2rem 0 .5rem;font-size:1.05rem}
-.muted{color:var(--muted)} nav{display:flex;gap:.5rem;flex-wrap:wrap}
+.muted{color:var(--muted)} nav{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 nav a{color:var(--accent);text-decoration:none;padding:.45rem .6rem;border:1px solid var(--line);background:var(--card);min-height:2.75rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.75rem}
 .card{background:var(--card);border:1px solid var(--line);padding:.8rem}
 .card strong{display:block;font-size:1.25rem}
-.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
-table{border-collapse:collapse;width:100%;background:var(--card);min-width:36rem}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+table{border-collapse:collapse;width:100%;max-width:100%;background:var(--card);min-width:36rem}
 th,td{border-bottom:1px solid var(--line);padding:.4rem .45rem;text-align:left;vertical-align:top}
 th{font-size:.85rem;color:var(--muted);font-weight:600}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .pending{color:var(--muted)}
 form{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end;margin:.6rem 0 1rem}
-label{display:flex;flex-direction:column;gap:.2rem;font-size:.9rem;color:var(--muted)}
-input,select,button,textarea{font:inherit;padding:.55rem .65rem;border:1px solid var(--line);background:var(--card);color:var(--ink);min-height:2.75rem}
-button{background:var(--accent);color:#fff;border-color:var(--accent);cursor:pointer}
-@media (prefers-color-scheme:dark){button{color:#141311}}
+label{display:flex;flex-direction:column;gap:.2rem;font-size:.9rem;color:var(--muted);min-width:0}
+input,select,button,textarea{font:inherit;padding:.55rem .65rem;border:1px solid var(--line);background:var(--card);color:var(--ink);min-height:2.75rem;max-width:100%}
+button{background:var(--accent);color:var(--btnink);border-color:var(--accent);cursor:pointer}
 button.secondary{background:var(--card);color:var(--ink);border-color:var(--line)}
 button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
-a.connect-link{display:flex;align-items:center;justify-content:center;flex:1 1 8rem;min-height:2.75rem;background:var(--accent);color:#fff;text-decoration:none;padding:.55rem .65rem}
-.chart-wrap{position:relative;margin:.6rem 0 1rem}
+a.connect-link{display:flex;align-items:center;justify-content:center;flex:1 1 8rem;min-height:2.75rem;background:var(--accent);color:var(--btnink);text-decoration:none;padding:.55rem .65rem}
+.chart-wrap{position:relative;margin:.6rem 0 1rem;max-width:100%}
 svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--line);touch-action:none;display:block}
 .legend{display:flex;flex-wrap:wrap;gap:.7rem;font-size:.88rem;color:var(--muted);margin:.2rem 0 .5rem}
 .swatch{display:inline-block;width:.85rem;height:.2rem;margin-right:.3rem;vertical-align:middle}
 .tooltip{position:absolute;pointer-events:none;background:var(--tip);color:var(--tipink);padding:.45rem .55rem;font-size:.82rem;line-height:1.35;max-width:16rem;display:none;z-index:3}
 .err{color:var(--bad)}
-.conn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(17rem,1fr));gap:.85rem}
+.conn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:.85rem}
 .conn-card form{display:flex;flex-direction:column;align-items:stretch;margin:.4rem 0}
 .conn-card input,.conn-card select{width:100%}
 .actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.6rem}
-.actions button{flex:1 1 8rem}
+.actions button,.actions a.export-link{flex:1 1 8rem}
 .steps{margin:.3rem 0 .7rem;padding-left:1.2rem;color:var(--muted);font-size:.92rem}
 .copy-row{display:flex;flex-direction:column;gap:.4rem;align-items:stretch}
 .copy-row input,.copy-row button{width:100%;min-width:0}
 .status-line{min-height:1.3rem;margin:.4rem 0 0}
 .badge{display:inline-block;font-size:.8rem;padding:.1rem .4rem;border:1px solid var(--line);margin-left:.3rem}
-.banner{display:none;position:sticky;top:0;z-index:5;background:#8a5a12;color:#fff;padding:.7rem 1rem;align-items:center;justify-content:space-between;gap:.7rem;flex-wrap:wrap}
+.banner{display:none;position:sticky;top:0;z-index:5;background:var(--banner);color:#fff;padding:.7rem 1rem;align-items:center;justify-content:space-between;gap:.7rem;flex-wrap:wrap}
 .banner.on{display:flex}
 .banner strong{letter-spacing:.02em}
 .chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.4rem 0 .8rem}
@@ -72,19 +71,40 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .kv span:nth-child(odd){color:var(--muted)}
 .rank-best{background:color-mix(in srgb, var(--ok) 16%, var(--card))}
 .rank-dd{outline:2px solid var(--ok)}
-.strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.7rem;margin:.6rem 0}
+.strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));gap:.7rem;margin:.6rem 0}
 .strategy-grid input{width:100%}
-.sync-all{min-height:2.75rem}
+.sync-all,.theme-toggle{min-height:2.75rem}
 #sync-all-status{max-width:72rem;margin:0 auto;padding:0 1rem}
 .card strong{overflow-wrap:anywhere}
+.dropzone{border:1px dashed var(--line);background:var(--chip);padding:1rem;text-align:center;margin:.4rem 0 .7rem}
+.dropzone.over{outline:2px solid var(--accent)}
+.preview-card{display:none;margin-top:.7rem}
+.preview-card.on{display:block}
+.preview-summary{font-size:1.05rem;margin:.2rem 0 .6rem}
+.toolbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:end;margin:.4rem 0 .8rem}
+.toolbar label{min-width:8rem}
+.check{flex-direction:row;align-items:center;gap:.45rem;min-height:2.75rem}
+.export-link{display:inline-flex;align-items:center;justify-content:center;min-height:2.75rem;padding:.45rem .7rem;border:1px solid var(--line);background:var(--card);color:var(--ink);text-decoration:none}
+.saved-presets{display:flex;flex-wrap:wrap;gap:.45rem;margin:.3rem 0 .7rem}
+.saved-presets button{background:var(--chip);color:var(--ink);border-color:var(--line)}
 @media (max-width: 640px){
   header,main{padding:.85rem}
   #sync-all-status{padding:0 .85rem}
   table{min-width:0}
-  nav a{flex:1 1 auto;text-align:center}
+  nav a,nav button{flex:1 1 auto;text-align:center}
   svg.chart{height:210px}
   .desktop-table{display:none}
   .stack-cards{display:grid;gap:.6rem}
+  input,select,textarea{width:100%}
+  input[type=checkbox],input[type=file]{width:auto;min-height:1.2rem}
+  form label{flex:1 1 100%}
+  .check{flex:1 1 100%;align-items:center}
+  h1{font-size:1.5rem}
+}
+@media (max-width: 400px){
+  header,main{padding:.7rem}
+  nav{gap:.35rem}
+  .kv{grid-template-columns:6.2rem 1fr}
 }
 </style></head><body>
 <div id="sample-banner" class="banner" role="status">
@@ -97,6 +117,7 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
     <a href="#overview">Overview</a><a href="#isa">ISA</a><a href="#connections">Connections</a><a href="#import">Import CSV</a>
     <a href="#providers">Providers</a><a href="#flows">Cash flows</a><a href="#backtest">Backtest</a>
     <a href="#compare-strategies">Compare</a><a href="#planner">Planner</a>
+    <button type="button" class="theme-toggle secondary" id="theme-toggle" aria-pressed="false">Dark theme</button>
     <button type="button" class="sync-all" id="sync-all">Sync all</button>
   </nav>
 </header>
@@ -109,6 +130,11 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
     </div>
     <div id="cards" class="grid"></div>
     <div class="pills" id="savings-pills"></div>
+    <h2>Monthly savings rate</h2>
+    <p class="muted">Inflows are deposits, dividends and interest. Outflows are withdrawals, spending and fees. Transfers between your own accounts stay out of the rate.</p>
+    <div class="pills" id="monthly-savings-pills"></div>
+    <div id="monthly-savings"></div>
+    <div class="actions"><a class="export-link" id="export-csv" href="/api/export/cashflows.csv">Export CSV</a></div>
     <h2>Accounts</h2><div id="accounts"></div>
     <h2>Monthly net cash flow</h2>
     <div class="legend"><span><i class="swatch" style="background:var(--in)"></i>Inflows</span><span><i class="swatch" style="background:var(--out)"></i>Outflows</span></div>
@@ -125,24 +151,32 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
     <div id="connections-grid" class="conn-grid"></div>
   </section>
   <section id="import"><h2>Import CSV</h2>
-    <p class="muted">Upload a Trading 212, IBKR Activity Statement, or Monzo CSV. Preview first, then commit. Re-uploading the same file does not duplicate rows.</p>
+    <p class="muted">Drop a Trading 212, IBKR Activity Statement, or Monzo CSV. Alpholio previews new versus duplicate rows before anything is written.</p>
     <div class="card" id="import-panel">
       <form id="csv-form">
         <label>Provider
           <select name="provider" id="csv-provider">
+            <option value="">Detect from file</option>
             <option value="trading212">Trading 212</option>
             <option value="ibkr">Interactive Brokers</option>
             <option value="monzo">Monzo</option>
           </select>
         </label>
+        <div class="dropzone" id="csv-drop">Drop a CSV here, or choose a file below.</div>
         <label>CSV file <input type="file" id="csv-file" accept=".csv,text/csv"></label>
         <div class="actions">
           <button type="button" class="secondary" id="csv-preview">Preview import</button>
-          <button type="submit">Import into ledger</button>
         </div>
       </form>
       <p class="status-line" id="csv-status"></p>
-      <div id="csv-preview-box"></div>
+      <div class="card preview-card" id="csv-preview-card">
+        <p class="preview-summary" id="csv-preview-summary"></p>
+        <div id="csv-preview-box"></div>
+        <div class="actions">
+          <button type="button" id="csv-confirm">Confirm Import</button>
+          <button type="button" class="secondary" id="csv-cancel">Cancel</button>
+        </div>
+      </div>
     </div>
   </section>
   <section id="providers"><h2>Provider sync health</h2>
@@ -157,15 +191,23 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
       <button type="button" data-weights="VUSA:1" data-benchmark="VUSA">100% S&amp;P 500 (VUSA)</button>
       <button type="button" data-weights="VWRL:0.5,VUSA:0.5" data-benchmark="VWRL">Equal-weight</button>
     </div>
+    <div class="saved-presets" id="saved-presets"></div>
     <form id="scenario">
       <label>Weights <input name="weights" id="weights" value="VWRL:0.6,VUSA:0.4" size="24"></label>
       <label>Benchmark <input name="benchmark" id="benchmark" value="VWRL" size="8"></label>
       <label>Rebalance
-        <select name="rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
+        <select name="rebalance" id="rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
       </label>
-      <label>Cost bps <input name="cost_bps" type="number" value="0" min="0" max="9999"></label>
+      <label>Cost bps <input name="cost_bps" id="cost-bps" type="number" value="0" min="0" max="9999"></label>
+      <label class="check"><input type="checkbox" id="real-terms"> Real terms (inflation-adjusted)</label>
+      <label>CPI % <input name="cpi" id="cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
       <button type="submit">Run backtest</button>
     </form>
+    <div class="toolbar">
+      <label>Preset name <input id="preset-name" placeholder="All-World 100%" maxlength="80"></label>
+      <button type="button" class="secondary" id="save-preset">Save preset</button>
+      <a class="export-link" id="export-json" href="/api/export/backtest.json">Export JSON</a>
+    </div>
     <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
     <div id="metrics" class="grid"></div>
     <h3>Portfolio and benchmark</h3>
@@ -178,11 +220,18 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
   </section>
   <section id="compare-strategies"><h2>Compare Strategies</h2>
     <p class="muted">Replay the same cash-flow ledger against four allocations. Edit weights, then compare.</p>
+    <div class="saved-presets" id="compare-presets"></div>
     <div class="strategy-grid" id="strategy-editors">
       <label>100% VWRL <input data-strategy="0" data-name="100% VWRL" value="VWRL:1"></label>
       <label>100% VUSA <input data-strategy="1" data-name="100% VUSA" value="VUSA:1"></label>
       <label>60/40 VWRL/VUSA <input data-strategy="2" data-name="60/40 VWRL/VUSA" value="VWRL:0.6,VUSA:0.4"></label>
       <label>80/20 Global/Cash <input data-strategy="3" data-name="80/20 Global/Cash" value="VWRL:0.8,CASH:0.2"></label>
+    </div>
+    <div class="toolbar">
+      <label class="check"><input type="checkbox" id="compare-real"> Real terms (inflation-adjusted)</label>
+      <label>CPI % <input id="compare-cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
+      <label>Save first strategy as <input id="compare-preset-name" placeholder="US Tilt 70/30" maxlength="80"></label>
+      <button type="button" class="secondary" id="save-compare-preset">Save preset</button>
     </div>
     <div class="hero"><button type="button" id="run-compare">Compare strategies</button></div>
     <p class="status-line" id="compare-status"></p>
@@ -222,11 +271,37 @@ const gbp = n => n==null || n==="" ? "—" : Number(n).toLocaleString("en-GB",{s
 const pct = n => n==null || n==="" ? "—" : (Number(n)*100).toFixed(2) + "%";
 const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\.\d+/, "").replace("+00:00"," UTC");
 let sampleMode = false;
+let pendingCsv = null;
+let lastBacktestQuery = "";
 function qs(){ return sampleMode ? "sample=1" : ""; }
 function withSample(path){
   if(!sampleMode) return path;
   return path + (path.includes("?") ? "&" : "?") + "sample=1";
 }
+function cssVar(name, fallback){
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+function currentTheme(){
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+function applyTheme(theme){
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  const button = document.getElementById("theme-toggle");
+  if(button){
+    button.textContent = next === "dark" ? "Light theme" : "Dark theme";
+    button.setAttribute("aria-pressed", next === "dark" ? "true" : "false");
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if(meta) meta.setAttribute("content", next === "dark" ? "#141311" : "#1d4e89");
+}
+function initTheme(){
+  let stored = null;
+  try{ stored = localStorage.getItem("alpholio-theme"); }catch(err){}
+  const preferred = stored || (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  applyTheme(preferred);
+}
+initTheme();
 function table(headers, rows, mobile){
   return "<div class='scroll"+(mobile?" desktop-table":"")+"'><table><thead><tr>"+headers.map(h=>"<th>"+h+"</th>").join("")+"</tr></thead><tbody>"+
     (rows.length? rows.map(r=>"<tr>"+r.map(c=>"<td>"+c+"</td>").join("")+"</tr>").join("") :
@@ -287,18 +362,19 @@ function bindChart(svg, tip, points, paint){
 }
 function lineChart(svg, tip, series){
   if(!series.length){ svg.innerHTML=""; return; }
-  const contrib = series.map(p=>Number(p.contributions||0));
-  const nav = series.map(p=>Number(p.nav||0));
-  const bench = series.map(p=>Number(p.benchmark_nav||p.nav||0));
+  const real = document.getElementById("real-terms") && document.getElementById("real-terms").checked;
+  const contrib = series.map(p=>Number((real?p.real_contributions:p.contributions)||0));
+  const nav = series.map(p=>Number((real?p.real_nav:p.nav)||0));
+  const bench = series.map(p=>Number((real?(p.real_benchmark_nav||p.real_nav):(p.benchmark_nav||p.nav))||0));
   const min = Math.min(...nav,...contrib,...bench,0), max = Math.max(...nav,...contrib,...bench,1);
   const x = i => 36 + i*(568/Math.max(series.length-1,1));
   const y = v => 210 - ((v-min)/(max-min||1))*180;
   const poly = (vals,color,dash) => "<polyline fill='none' stroke='"+color+"' stroke-width='2'"+(dash?" stroke-dasharray='5 4'":"")+" points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
-  const points = series.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>Contributions "+gbp(p.contributions)+"<br>Strategy "+gbp(p.nav)+"<br>Benchmark "+gbp(p.benchmark_nav)+"<br>Delta "+gbp(Number(p.nav)-Number(p.benchmark_nav||0))}));
+  const points = series.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>Contributions "+gbp(real?p.real_contributions:p.contributions)+"<br>Strategy "+gbp(real?p.real_nav:p.nav)+"<br>Benchmark "+gbp(real?p.real_benchmark_nav:p.benchmark_nav)+"<br>Delta "+gbp(Number(real?p.real_nav:p.nav)-Number((real?p.real_benchmark_nav:p.benchmark_nav)||0))}));
   const paint = (pt, idx, cross) => {
-    svg.innerHTML = poly(contrib, getComputedStyle(document.documentElement).getPropertyValue("--contrib").trim()||"#8a8175", true)
-      + poly(nav, getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()||"#1d4e89")
-      + poly(bench, getComputedStyle(document.documentElement).getPropertyValue("--bench").trim()||"#8a5a12")
+    svg.innerHTML = poly(contrib, cssVar("--contrib","#8a8175"), true)
+      + poly(nav, cssVar("--accent","#1d4e89"))
+      + poly(bench, cssVar("--bench","#8a5a12"))
       + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
   };
   paint(null,-1,false);
@@ -317,9 +393,9 @@ function drawdownChart(svg, tip, series){
   const points = series.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>Strategy "+pct(p.drawdown)+"<br>Benchmark "+pct(p.benchmark_drawdown)+(i===worstI?"<br>Max drawdown":"")}));
   const paint = (pt, idx, cross) => {
     svg.innerHTML = "<line x1='36' x2='604' y1='"+y(0)+"' y2='"+y(0)+"' stroke='currentColor' opacity='.25'/>"
-      + poly(dd, getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()||"#1d4e89")
-      + poly(bdd, getComputedStyle(document.documentElement).getPropertyValue("--bench").trim()||"#8a5a12")
-      + "<rect x='"+(x(worstI)-3)+"' y='"+(y(worst)-3)+"' width='6' height='6' fill='"+ (getComputedStyle(document.documentElement).getPropertyValue("--bad").trim()||"#9b2c2c") +"'/>"
+      + poly(dd, cssVar("--accent","#1d4e89"))
+      + poly(bdd, cssVar("--bench","#8a5a12"))
+      + "<rect x='"+(x(worstI)-3)+"' y='"+(y(worst)-3)+"' width='6' height='6' fill='"+ cssVar("--bad","#9b2c2c") +"'/>"
       + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
   };
   paint(null,-1,false);
@@ -368,6 +444,8 @@ async function load(){
     ["Deposits", gbp(savings.deposits)],
     ["Withdrawals", gbp(savings.withdrawals)]
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
+  renderMonthlySavings(overview.monthly_savings||{});
+  document.getElementById("export-csv").href = withSample("/api/export/cashflows.csv");
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
@@ -395,24 +473,29 @@ async function runBacktest(ev){
   const data = new FormData(form);
   const q = new URLSearchParams(data);
   if(sampleMode) q.set("sample","1");
+  const realOn = document.getElementById("real-terms").checked;
+  q.set("real", realOn ? "1" : "0");
+  q.set("cpi", String((Number(document.getElementById("cpi").value)||2.5)/100));
+  lastBacktestQuery = q.toString();
+  document.getElementById("export-json").href = withSample("/api/export/backtest.json?"+lastBacktestQuery);
   const status = document.getElementById("backtest-status");
   status.textContent = "Running…";
   const res = await fetch("/api/backtest?"+q.toString());
   const body = await res.json();
   if(!res.ok){status.innerHTML = "<span class=err>"+(body.error||"Backtest failed")+"</span>";return;}
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" using "+body.currency+" prices.";
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" using "+body.currency+" prices."+(realOn?" · real terms at "+(Number(body.cpi||0)*100).toFixed(1)+"% CPI":"");
   const m = body.strategy.metrics;
   document.getElementById("metrics").innerHTML = [
-    ["Terminal value", gbp(m.terminal_value)],
+    ["Terminal value", gbp(realOn?m.real_terminal_value:m.terminal_value)],
     ["Net contributions", gbp(m.net_contributions)],
-    ["XIRR", pct(m.xirr)], ["TWR", pct(m.twr)],
+    ["XIRR", pct(m.xirr)], ["Real XIRR", pct(m.real_xirr)], ["TWR", pct(m.twr)],
     ["Max drawdown", pct(m.max_drawdown)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   document.getElementById("compare").innerHTML = table(
-    ["Book","Terminal","XIRR","TWR"],
-    [["Strategy", gbp(body.comparison.strategy_terminal), pct(body.comparison.strategy_xirr), pct(body.comparison.strategy_twr)],
-     ["Benchmark", gbp(body.comparison.benchmark_terminal), pct(body.comparison.benchmark_xirr), pct(body.comparison.benchmark_twr)],
-     ["Difference", gbp(body.comparison.difference), "—", "—"]]);
+    ["Book","Terminal","XIRR","Real XIRR","TWR"],
+    [["Strategy", gbp(realOn?body.comparison.strategy_real_terminal:body.comparison.strategy_terminal), pct(body.comparison.strategy_xirr), pct(body.comparison.strategy_real_xirr), pct(body.comparison.strategy_twr)],
+     ["Benchmark", gbp(realOn?body.comparison.benchmark_real_terminal:body.comparison.benchmark_terminal), pct(body.comparison.benchmark_xirr), pct(body.comparison.benchmark_real_xirr), pct(body.comparison.benchmark_twr)],
+     ["Difference", gbp(body.comparison.difference), "—", "—", "—"]]);
   lineChart(document.getElementById("chart"), document.getElementById("chart-tip"), body.series||[]);
   drawdownChart(document.getElementById("drawdown-chart"), document.getElementById("drawdown-tip"), body.series||[]);
 }
@@ -428,6 +511,7 @@ document.getElementById("preset-chips").addEventListener("click", ev=>{
 document.getElementById("preview-sample").onclick = async ()=>{
   setSample(true);
   await load();
+  await loadPresets();
   await runBacktest();
   await runCompare();
 };
@@ -440,41 +524,104 @@ document.getElementById("exit-sample").onclick = async ()=>{
   document.getElementById("compare-table").innerHTML = "";
   document.getElementById("compare-chart").innerHTML = "";
   await load();
+  await loadPresets();
 };
-async function sendCsv(dry){
-  const file = document.getElementById("csv-file").files[0];
+function signedGbp(value){
+  const amount = Number(value||0);
+  const text = gbp(Math.abs(amount));
+  return (amount>0?"+":amount<0?"−":"")+text;
+}
+function hidePreview(){
+  pendingCsv = null;
+  document.getElementById("csv-preview-card").classList.remove("on");
+  document.getElementById("csv-preview-box").innerHTML = "";
+  document.getElementById("csv-preview-summary").textContent = "";
+}
+async function previewCsv(file){
   const status = document.getElementById("csv-status");
+  const chosen = file || document.getElementById("csv-file").files[0];
+  if(!chosen){ status.className="status-line err"; status.textContent="Choose a CSV file first."; return; }
+  pendingCsv = chosen;
+  const body = new FormData();
+  const provider = document.getElementById("csv-provider").value;
+  if(provider) body.append("provider", provider);
+  body.append("file", chosen);
+  status.className="status-line muted"; status.textContent = "Previewing…";
+  const res = await fetch("/api/import/csv/preview", {method:"POST", body});
+  const data = await res.json().catch(()=>({error:"Preview failed"}));
+  if(!res.ok){ status.className="status-line err"; status.textContent=data.error||"Preview failed"; hidePreview(); return; }
+  if(data.detected_provider) document.getElementById("csv-provider").value = data.detected_provider;
+  const net = (data.net||{}).net;
+  document.getElementById("csv-preview-summary").textContent =
+    data.new_rows+" new rows · "+data.duplicate_rows+" duplicates skipped · "+data.min_date+" to "+data.max_date+" · "+signedGbp(net)+" net";
+  const rows = data.preview || data.sample || [];
+  document.getElementById("csv-preview-box").innerHTML = table(
+    ["Kind","When","Amount","Ccy","GBP","Status"],
+    rows.map(r=>[r.kind, when(r.occurred_at), r.amount, r.currency, r.amount_base||"—",
+      (r.warnings&&r.warnings.length)?r.warnings.join(", "):(r.duplicate?"Duplicate":"New")]));
+  if(data.warnings && data.warnings.length){
+    status.className="status-line muted";
+    status.textContent = data.warnings.join(" · ");
+  } else {
+    status.className="status-line ok";
+    status.textContent = "Preview ready. Confirm to write new rows, or cancel.";
+  }
+  document.getElementById("csv-preview-card").classList.add("on");
+}
+async function confirmCsv(){
+  const status = document.getElementById("csv-status");
+  const file = pendingCsv || document.getElementById("csv-file").files[0];
   if(!file){ status.className="status-line err"; status.textContent="Choose a CSV file first."; return; }
   const body = new FormData();
   body.append("provider", document.getElementById("csv-provider").value);
   body.append("file", file);
-  if(dry) body.append("dry_run","1");
-  status.className="status-line muted"; status.textContent = dry?"Previewing…":"Importing…";
-  const res = await fetch("/api/import/csv"+(dry?"?dry_run=1":""), {method:"POST", body});
+  status.className="status-line muted"; status.textContent = "Importing…";
+  const res = await fetch("/api/import/csv", {method:"POST", body});
   const data = await res.json().catch(()=>({error:"Import failed"}));
   if(!res.ok){ status.className="status-line err"; status.textContent=data.error||"Import failed"; return; }
   status.className="status-line ok";
-  status.textContent = (data.dry_run?"Preview: ":"Imported: ")+data.rows+" rows from "+data.start+" to "+data.end
-    +(data.dry_run?"":" · inserted "+data.inserted+", already present "+data.skipped);
-  document.getElementById("csv-preview-box").innerHTML = table(
-    ["Kind","When","Amount","Ccy","Description"],
-    (data.sample||[]).map(r=>[r.kind, when(r.occurred_at), r.amount, r.currency, r.description||"—"]));
-  if(!data.dry_run) load().catch(()=>{});
+  status.textContent = "Imported: "+data.rows+" rows from "+data.start+" to "+data.end
+    +" · inserted "+data.inserted+", already present "+data.skipped;
+  hidePreview();
+  load().catch(()=>{});
 }
-document.getElementById("csv-preview").onclick = ()=>sendCsv(true);
-document.getElementById("csv-form").addEventListener("submit", ev=>{ ev.preventDefault(); sendCsv(false); });
-const COMPARE_COLORS = ["#1d4e89","#8a5a12","#1f7a4d","#9b2c2c"];
+document.getElementById("csv-preview").onclick = ()=>previewCsv();
+document.getElementById("csv-form").addEventListener("submit", ev=>{ ev.preventDefault(); previewCsv(); });
+document.getElementById("csv-file").addEventListener("click", ()=>{ document.getElementById("csv-file").value = ""; });
+document.getElementById("csv-file").addEventListener("change", ()=>previewCsv());
+document.getElementById("csv-confirm").onclick = ()=>confirmCsv();
+document.getElementById("csv-cancel").onclick = ()=>{
+  hidePreview();
+  document.getElementById("csv-file").value = "";
+  document.getElementById("csv-status").textContent = "";
+};
+const drop = document.getElementById("csv-drop");
+["dragenter","dragover"].forEach(name=>drop.addEventListener(name, ev=>{ ev.preventDefault(); drop.classList.add("over"); }));
+["dragleave","drop"].forEach(name=>drop.addEventListener(name, ev=>{ ev.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", ev=>{
+  const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+  if(!file) return;
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  document.getElementById("csv-file").files = transfer.files;
+  previewCsv(file);
+});
+function compareColors(){
+  return [cssVar("--series1","#1d4e89"), cssVar("--series2","#8a5a12"), cssVar("--series3","#1f7a4d"), cssVar("--series4","#9b2c2c")];
+}
 function compareChart(svg, tip, overlay, names){
   if(!overlay.length){ svg.innerHTML=""; return; }
-  const series = names.map(name=>overlay.map(p=>Number((p.values||{})[name]||0)));
+  const real = document.getElementById("compare-real") && document.getElementById("compare-real").checked;
+  const series = names.map(name=>overlay.map(p=>Number(((real?p.real_values:p.values)||{})[name]||0)));
   const flat = series.flat();
   const min = Math.min(...flat,0), max = Math.max(...flat,1);
   const x = i => 36 + i*(568/Math.max(overlay.length-1,1));
   const y = v => 210 - ((v-min)/(max-min||1))*180;
   const poly = (vals,color) => "<polyline fill='none' stroke='"+color+"' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
-  const points = overlay.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>"+names.map(name=>name+" "+gbp((p.values||{})[name])).join("<br>")}));
+  const points = overlay.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>"+names.map(name=>name+" "+gbp(((real?p.real_values:p.values)||{})[name])).join("<br>")}));
+  const colors = compareColors();
   const paint = (pt, idx, cross) => {
-    svg.innerHTML = names.map((name,i)=>poly(series[i], COMPARE_COLORS[i%COMPARE_COLORS.length])).join("")
+    svg.innerHTML = names.map((name,i)=>poly(series[i], colors[i%colors.length])).join("")
       + (cross && pt ? "<line x1='"+pt.x+"' x2='"+pt.x+"' y1='20' y2='214' stroke='currentColor' stroke-dasharray='3 3'/>" : "");
   };
   paint(null,-1,false);
@@ -532,15 +679,17 @@ async function runCompare(){
     name: input.getAttribute("data-name"), weights: input.value
   }));
   status.className = "status-line muted"; status.textContent = "Comparing…";
+  const realOn = document.getElementById("compare-real").checked;
   const res = await fetch(withSample("/api/backtest/compare"), {
     method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({strategies, sample: sampleMode})
+    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, cpi: String((Number(document.getElementById("compare-cpi").value)||2.5)/100)})
   });
   const body = await res.json();
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—");
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
   const names = body.strategies.map(s=>s.name);
-  document.getElementById("compare-legend").innerHTML = names.map((name,i)=>"<span><i class=swatch style='background:"+COMPARE_COLORS[i%COMPARE_COLORS.length]+"'></i>"+esc(name)+"</span>").join("");
+  const colors = compareColors();
+  document.getElementById("compare-legend").innerHTML = names.map((name,i)=>"<span><i class=swatch style='background:"+colors[i%colors.length]+"'></i>"+esc(name)+"</span>").join("");
   compareChart(document.getElementById("compare-chart"), document.getElementById("compare-tip"), body.overlay||[], names);
   const best = body.ranking.best_xirr, low = body.ranking.lowest_max_drawdown;
   const rows = body.strategies.map(s=>{
@@ -548,15 +697,15 @@ async function runCompare(){
     const marks = [];
     if(s.name===best) marks.push("best XIRR");
     if(s.name===low) marks.push("lowest drawdown");
-    return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(m.terminal_value), gbp(m.net_profit), pct(m.xirr), pct(m.twr), pct(m.max_drawdown)];
+    return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(realOn?m.real_terminal_value:m.terminal_value), gbp(m.net_profit), pct(m.xirr), pct(m.real_xirr), pct(m.twr), pct(m.max_drawdown)];
   });
   document.getElementById("compare-table").innerHTML = table(
-    ["Strategy","Final value","Net profit","XIRR","TWR","Max drawdown"], rows, true) + cards(body.strategies.map(s=>{
+    ["Strategy","Final value","Net profit","XIRR","Real XIRR","TWR","Max drawdown"], rows, true) + cards(body.strategies.map(s=>{
       const m = s.metrics;
       const marks = [];
       if(s.name===best) marks.push("best XIRR");
       if(s.name===low) marks.push("lowest drawdown");
-      return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
+      return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(realOn?m.real_terminal_value:m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>Real XIRR</span><span>"+pct(m.real_xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
     }), "flow-card");
   [...document.querySelectorAll("#compare-table tbody tr")].forEach((tr,i)=>{
     const name = body.strategies[i].name;
@@ -594,10 +743,91 @@ document.getElementById("planner-form").addEventListener("submit", runPlanner);
 });
 document.getElementById("sync-all").onclick = syncAll;
 document.getElementById("sync-all-providers").onclick = syncAll;
+document.getElementById("theme-toggle").onclick = ()=>{
+  const next = currentTheme() === "dark" ? "light" : "dark";
+  try{ localStorage.setItem("alpholio-theme", next); }catch(err){}
+  applyTheme(next);
+};
+document.getElementById("real-terms").addEventListener("change", ()=>runBacktest());
+document.getElementById("cpi").addEventListener("change", ()=>{ if(document.getElementById("real-terms").checked) runBacktest(); });
+document.getElementById("compare-real").addEventListener("change", ()=>runCompare());
+document.getElementById("compare-cpi").addEventListener("change", ()=>{ if(document.getElementById("compare-real").checked) runCompare(); });
+document.getElementById("save-preset").onclick = ()=>savePreset(
+  document.getElementById("preset-name").value,
+  document.getElementById("weights").value,
+  document.getElementById("benchmark").value,
+  document.getElementById("rebalance").value,
+  document.getElementById("cost-bps").value
+);
+document.getElementById("save-compare-preset").onclick = ()=>{
+  const first = document.querySelector("#strategy-editors input");
+  savePreset(document.getElementById("compare-preset-name").value, first.value, "VWRL", "on_flow", 0);
+};
+function renderMonthlySavings(summary){
+  const totals = summary.totals || {};
+  const accounts = totals.accounts || {};
+  document.getElementById("monthly-savings-pills").innerHTML = [
+    ["Inflows", gbp(totals.inflows)],
+    ["Outflows", gbp(totals.outflows)],
+    ["Net savings", gbp(totals.net)],
+    ["Savings rate", totals.savings_rate==null?"—":pct(totals.savings_rate)],
+    ["ISA net", gbp((accounts.isa||{}).net)],
+    ["GIA net", gbp((accounts.gia||{}).net)],
+    ["Cash net", gbp((accounts.cash||{}).net)]
+  ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
+  const months = Object.entries(summary.months||{});
+  document.getElementById("monthly-savings").innerHTML = table(
+    ["Month","Inflows","Outflows","Net savings","Savings rate","ISA","GIA","Cash"],
+    months.map(([month,row])=>[month, gbp(row.inflows), gbp(row.outflows), gbp(row.net),
+      row.savings_rate==null?"—":pct(row.savings_rate),
+      gbp((row.accounts.isa||{}).net), gbp((row.accounts.gia||{}).net), gbp((row.accounts.cash||{}).net)]), true)
+    + cards(months.map(([month,row])=>"<article class=month-card><strong>"+esc(month)+"</strong><div class=kv><span>Inflows</span><span>"+gbp(row.inflows)+"</span><span>Outflows</span><span>"+gbp(row.outflows)+"</span><span>Net savings</span><span>"+gbp(row.net)+"</span><span>Savings rate</span><span>"+(row.savings_rate==null?"—":pct(row.savings_rate))+"</span><span>ISA</span><span>"+gbp((row.accounts.isa||{}).net)+"</span><span>GIA</span><span>"+gbp((row.accounts.gia||{}).net)+"</span><span>Cash</span><span>"+gbp((row.accounts.cash||{}).net)+"</span></div></article>"), "month-card");
+}
+function renderPresets(presets){
+  const html = (presets||[]).map(item=>"<button type=button data-preset='"+item.id+"' data-weights='"+esc(item.weights)+"' data-benchmark='"+esc(item.benchmark)+"' data-rebalance='"+esc(item.rebalance)+"' data-cost='"+esc(item.cost_bps)+"'>"+esc(item.name)+"</button>").join("")
+    || "<span class=muted>No saved presets yet.</span>";
+  document.getElementById("saved-presets").innerHTML = html;
+  document.getElementById("compare-presets").innerHTML = html;
+}
+async function loadPresets(){
+  if(sampleMode){ renderPresets([]); return; }
+  try{
+    const data = await api("/api/presets");
+    renderPresets(data.presets||[]);
+  }catch(err){ renderPresets([]); }
+}
+async function savePreset(name, weights, benchmark, rebalance, cost){
+  if(sampleMode){ setStatus("backtest-status", "Exit sample preview before saving a preset.", false); return; }
+  try{
+    const data = await api("/api/presets", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({name, weights, benchmark, rebalance, cost_bps: Number(cost||0)})});
+    renderPresets(data.presets||[]);
+    document.getElementById("preset-name").value = "";
+    document.getElementById("compare-preset-name").value = "";
+  }catch(err){ setStatus("backtest-status", err.message, false); }
+}
+function applyPreset(button, run){
+  document.getElementById("weights").value = button.getAttribute("data-weights");
+  document.getElementById("benchmark").value = button.getAttribute("data-benchmark") || "VWRL";
+  document.getElementById("rebalance").value = button.getAttribute("data-rebalance") || "on_flow";
+  document.getElementById("cost-bps").value = button.getAttribute("data-cost") || "0";
+  const first = document.querySelector("#strategy-editors input");
+  if(first) first.value = button.getAttribute("data-weights");
+  if(run) runBacktest();
+}
+document.getElementById("saved-presets").addEventListener("click", ev=>{
+  const button = ev.target.closest("button[data-weights]");
+  if(button) applyPreset(button, true);
+});
+document.getElementById("compare-presets").addEventListener("click", ev=>{
+  const button = ev.target.closest("button[data-weights]");
+  if(button){ applyPreset(button, false); runCompare(); }
+});
 load().then(()=>{
   const status = document.getElementById("compare-status");
   status.className = "status-line muted";
   status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";
+  loadPresets().catch(()=>{});
 }).catch(err=>{document.getElementById("cards").innerHTML="<p class=err>Ledger unavailable.</p>";});
 loadConnections().catch(()=>{document.getElementById("connections-grid").innerHTML="<p class=err>Connections unavailable.</p>";});
 

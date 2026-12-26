@@ -5,7 +5,15 @@ from datetime import date, datetime
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
-from alpholio.backtest.metrics import max_drawdown, twr, xirr
+from alpholio.backtest.metrics import (
+    DEFAULT_CPI,
+    deflate_amount,
+    max_drawdown,
+    parse_cpi,
+    real_xirr,
+    twr,
+    xirr,
+)
 from alpholio.backtest.prices import PriceError, calendar, close_on_or_after, close_on_or_before
 from alpholio.database import number
 from alpholio.flows import BASE
@@ -45,11 +53,14 @@ class BacktestResult:
     comparison: dict
     cash_flows: dict
     series: list = field(default_factory=list)
+    real: bool = False
+    cpi: str = "0.025"
 
     def as_dict(self):
         return dict(as_of=self.as_of, currency=self.currency, strategy=self.strategy,
                     benchmark=self.benchmark, comparison=self.comparison,
-                    cash_flows=self.cash_flows, series=self.series)
+                    cash_flows=self.cash_flows, series=self.series,
+                    real=self.real, cpi=self.cpi)
 
 
 def parse_weights(text):
@@ -258,7 +269,8 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         return dict(metrics=metrics, series=navs, holdings={symbol: number(units)
                                                             for symbol, units in holdings.items()},
                     cash=number(cash), weights={symbol: number(weight)
-                                                for symbol, weight in weights.items()})
+                                                for symbol, weight in weights.items()},
+                    investor=investor)
 
 
 def _invest_cash(holdings, cash, prices, day, weights, cost_bps):
@@ -339,6 +351,48 @@ def parse_strategy_list(raw):
     return parsed
 
 
+def apply_real_terms(series, metrics, investor, cpi):
+    """Deflate a NAV curve and attach real-terms metrics beside the nominal ones."""
+    cpi = parse_cpi(cpi)
+    if not series:
+        return series, dict(metrics, real_xirr=None, real_terminal_value=None, cpi=number(cpi))
+    origin = date.fromisoformat(series[0]["date"])
+    real_series = []
+    real_index = []
+    for point in series:
+        day = date.fromisoformat(point["date"])
+        item = dict(point)
+        for key in ("nav", "benchmark_nav", "contributions", "cash"):
+            if item.get(key) is not None:
+                item["real_" + key] = number(deflate_amount(item[key], origin, day, cpi))
+        if item.get("real_nav") is not None:
+            real_index.append(Decimal(item["real_nav"]))
+        real_series.append(item)
+    real_metrics = dict(metrics)
+    terminal_day = date.fromisoformat(series[-1]["date"])
+    if metrics.get("terminal_value") is not None:
+        real_metrics["real_terminal_value"] = number(
+            deflate_amount(metrics["terminal_value"], origin, terminal_day, cpi)
+        )
+    rate = real_xirr(investor or [], cpi)
+    real_metrics["real_xirr"] = None if rate is None else number(rate)
+    real_metrics["cpi"] = number(cpi)
+    if real_index:
+        real_metrics["real_max_drawdown"] = number(max_drawdown(real_index))
+    return real_series, real_metrics
+
+
+def attach_real_book(book, cpi):
+    series, metrics = apply_real_terms(
+        book["series"], book["metrics"], book.get("investor") or [], cpi,
+    )
+    book = dict(book)
+    book["series"] = series
+    book["metrics"] = metrics
+    book.pop("investor", None)
+    return book
+
+
 def _with_drawdown(series):
     peak = None
     out = []
@@ -352,7 +406,7 @@ def _with_drawdown(series):
 
 def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost_bps=0,
                        as_of=None, include_bank_spending=False, include_bank_transfers=False,
-                       base=BASE):
+                       base=BASE, real=False, cpi=DEFAULT_CPI):
     """Replay the same cash-flow ledger against 2–4 named allocations."""
     specs = parse_strategy_list(strategies)
     rows, flows = ledger_flows(
@@ -378,14 +432,16 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
         contributed = Decimal(metrics["net_contributions"])
         metrics["net_profit"] = number(terminal - contributed)
         series = _with_drawdown(simulated["series"])
-        books.append(dict(
+        book = dict(
             name=name,
             weights={symbol: number(weight) for symbol, weight in weights.items()},
             metrics=metrics,
             series=series,
             holdings=simulated["holdings"],
             cash=simulated["cash"],
-        ))
+            investor=simulated.get("investor") or [],
+        )
+        books.append(attach_real_book(book, cpi))
     ranked_xirr = [book for book in books if book["metrics"]["xirr"] is not None]
     best_xirr = max(ranked_xirr, key=lambda book: Decimal(book["metrics"]["xirr"]))["name"] if ranked_xirr else None
     lowest_dd = max(books, key=lambda book: Decimal(book["metrics"]["max_drawdown"]))["name"]
@@ -397,13 +453,20 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
             date=day,
             values={book["name"]: indexed[i][day]["nav"] for i, book in enumerate(books)
                     if day in indexed[i]},
+            real_values={book["name"]: indexed[i][day].get("real_nav") for i, book in enumerate(books)
+                         if day in indexed[i]},
         ))
     as_of_day = as_of or date.fromisoformat(books[0]["series"][-1]["date"])
+    ranked_real = [book for book in books if book["metrics"].get("real_xirr") is not None]
+    best_real = (max(ranked_real, key=lambda book: Decimal(book["metrics"]["real_xirr"]))["name"]
+                 if ranked_real else None)
     return dict(
         as_of=as_of_day.isoformat(),
         currency=base,
+        real=bool(real),
+        cpi=number(parse_cpi(cpi)),
         strategies=books,
-        ranking=dict(best_xirr=best_xirr, lowest_max_drawdown=lowest_dd),
+        ranking=dict(best_xirr=best_xirr, lowest_max_drawdown=lowest_dd, best_real_xirr=best_real),
         overlay=overlay,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),
@@ -412,7 +475,8 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
 
 
 def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
-        as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE):
+        as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE,
+        real=False, cpi=DEFAULT_CPI):
     rows, flows = ledger_flows(
         db, include_bank_spending=include_bank_spending,
         include_bank_transfers=include_bank_transfers, base=base,
@@ -456,11 +520,36 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
             drawdown=number(drawdown),
             benchmark_drawdown=None if bench_dd is None else number(bench_dd),
         ))
+    cpi = parse_cpi(cpi)
+    left_series, left_metrics = apply_real_terms(series, left["metrics"], left.get("investor") or [], cpi)
+    _bench_series, right_metrics = apply_real_terms(
+        right["series"], right["metrics"], right.get("investor") or [], cpi,
+    )
+    # Keep benchmark real NAV on the combined series used by the dashboard.
+    origin = date.fromisoformat(series[0]["date"]) if series else None
+    if origin is not None:
+        for point in left_series:
+            day = date.fromisoformat(point["date"])
+            if point.get("benchmark_nav") is not None:
+                point["real_benchmark_nav"] = number(
+                    deflate_amount(point["benchmark_nav"], origin, day, cpi)
+                )
+    left = dict(left, metrics=left_metrics, series=left_series)
+    right = dict(right, metrics=right_metrics)
+    left.pop("investor", None)
+    right.pop("investor", None)
+    comparison = dict(
+        comparison,
+        strategy_real_xirr=left_metrics.get("real_xirr"),
+        benchmark_real_xirr=right_metrics.get("real_xirr"),
+        strategy_real_terminal=left_metrics.get("real_terminal_value"),
+        benchmark_real_terminal=right_metrics.get("real_terminal_value"),
+    )
     return BacktestResult(
         as_of=(as_of or date.fromisoformat(left["series"][-1]["date"])).isoformat(),
         currency=base, strategy=left, benchmark=right, comparison=comparison,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),
                         count=len(rows)),
-        series=series,
+        series=left_series, real=bool(real), cpi=number(cpi),
     )

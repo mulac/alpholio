@@ -135,6 +135,76 @@ def provider_health(db, configured=()):
     return health
 
 
+INFLOW_TYPES = frozenset({"deposit", "dividend", "interest"})
+OUTFLOW_TYPES = frozenset({"withdrawal", "spending", "fee"})
+ACCOUNT_BUCKETS = ("isa", "gia", "cash")
+
+
+def account_bucket(provider, label):
+    label = (label or "").lower()
+    if provider == "trading212" and label == "isa":
+        return "isa"
+    if provider == "monzo":
+        return "cash"
+    if provider in {"trading212", "ibkr"}:
+        return "gia"
+    return "other"
+
+
+def _empty_savings():
+    return dict(inflows=Decimal(0), outflows=Decimal(0), net=Decimal(0),
+                accounts={name: dict(inflows=Decimal(0), outflows=Decimal(0), net=Decimal(0))
+                          for name in ACCOUNT_BUCKETS})
+
+
+def _apply_savings(slot, flow_type, amount):
+    if flow_type in INFLOW_TYPES and amount > 0:
+        slot["inflows"] += amount
+        slot["net"] += amount
+    elif flow_type in OUTFLOW_TYPES and amount != 0:
+        spent = abs(amount)
+        slot["outflows"] += spent
+        slot["net"] -= spent
+
+
+def _freeze_savings(slot):
+    inflows, outflows, net = slot["inflows"], slot["outflows"], slot["net"]
+    rate = None if inflows == 0 else number(net / inflows)
+    accounts = {}
+    for name, item in slot["accounts"].items():
+        accounts[name] = dict(
+            inflows=number(item["inflows"]),
+            outflows=number(item["outflows"]),
+            net=number(item["net"]),
+            savings_rate=None if item["inflows"] == 0 else number(item["net"] / item["inflows"]),
+        )
+    return dict(
+        inflows=number(inflows), outflows=number(outflows), net=number(net),
+        savings_rate=rate, accounts=accounts,
+    )
+
+
+def monthly_savings(flows):
+    """Per-month inflows, outflows, net savings and savings rate in GBP."""
+    buckets = {}
+    totals = _empty_savings()
+    for flow in flows:
+        if flow["amount_base"] is None:
+            continue
+        stamp = datetime.fromisoformat(flow["occurred_at"]).astimezone(LONDON)
+        month = stamp.strftime("%Y-%m")
+        slot = buckets.setdefault(month, _empty_savings())
+        amount = Decimal(flow["amount_base"])
+        bucket = account_bucket(flow["provider"], flow["label"])
+        _apply_savings(slot, flow["flow_type"], amount)
+        _apply_savings(totals, flow["flow_type"], amount)
+        if bucket in slot["accounts"]:
+            _apply_savings(slot["accounts"][bucket], flow["flow_type"], amount)
+            _apply_savings(totals["accounts"][bucket], flow["flow_type"], amount)
+    months = {period: _freeze_savings(slot) for period, slot in sorted(buckets.items())}
+    return dict(months=months, totals=_freeze_savings(totals), currency=BASE)
+
+
 def overview(db, configured=()):
     accounts = [dict(provider=row[0], label=row[1], observed_at=row[2], currency=row[3],
                      total=row[4], cash=row[5], investments=row[6], positions=row[7])
@@ -180,4 +250,5 @@ def overview(db, configured=()):
             net_inflow=number(net),
             savings_rate=savings_rate,
         ),
+        monthly_savings=monthly_savings(flows),
     )

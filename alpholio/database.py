@@ -1,6 +1,7 @@
 import hashlib
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 
 from alpholio.core.models import Batch
 from alpholio.flows import classify
@@ -95,6 +96,15 @@ CREATE VIEW IF NOT EXISTS provider_status AS
          ORDER BY r.id DESC LIMIT 1) AS last_error,
         (SELECT count(*) FROM events e WHERE e.account=a.id) AS events
     FROM accounts a;
+CREATE TABLE IF NOT EXISTS strategy_presets(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    weights TEXT NOT NULL,
+    benchmark TEXT NOT NULL DEFAULT 'VWRL',
+    rebalance TEXT NOT NULL DEFAULT 'on_flow',
+    cost_bps INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -139,6 +149,15 @@ CREATE VIEW IF NOT EXISTS provider_status AS
          ORDER BY r.id DESC LIMIT 1) AS last_error,
         (SELECT count(*) FROM events e WHERE e.account=a.id) AS events
     FROM accounts a;
+CREATE TABLE IF NOT EXISTS strategy_presets(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    weights TEXT NOT NULL,
+    benchmark TEXT NOT NULL DEFAULT 'VWRL',
+    rebalance TEXT NOT NULL DEFAULT 'on_flow',
+    cost_bps INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """)
 
 
@@ -148,6 +167,14 @@ def connect(path):
     db.executescript(SCHEMA)
     migrate(db)
     return db
+
+
+def readonly_connect(path):
+    """Open an existing ledger without creating files or running migrations."""
+    target = Path(path)
+    if not target.is_file():
+        return None
+    return sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):

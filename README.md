@@ -136,10 +136,13 @@ The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
 `/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
-`/api/planning` and `/api/projection` are read-only JSON. Pass `sample=1` to
-preview an in-memory sample ledger without writing to SQLite. `POST /api/import/csv`
-accepts Trading 212, IBKR and Monzo CSV exports. `POST /api/connections/sync-all`
-refreshes every configured provider. `POST /mcp` and `POST /mcp/`
+`/api/planning`, `/api/projection`, `/api/presets`, `/api/export/cashflows.csv`
+and `/api/export/backtest.json` are read-only JSON or downloads. Pass `sample=1` to
+preview an in-memory sample ledger without writing to SQLite. `POST /api/import/csv/preview`
+parses a Trading 212, IBKR or Monzo CSV and reports new versus duplicate rows
+without writing. `POST /api/import/csv` commits the same file. `POST /api/presets`
+and `DELETE /api/presets/<id>` store named allocations on the ledger.
+`POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
 Responses of 512 bytes or more are gzip-compressed when the client sends
@@ -215,10 +218,19 @@ Invest, IBKR and Monzo history in memory. A **Sample data** banner stays
 visible until you exit preview. **Sync all** refreshes every configured
 provider. On a phone, cash-flow and monthly tables become stacked cards.
 
+The overview includes a monthly savings-rate table with ISA, GIA and cash
+breakdowns. Backtest and Compare can switch to real terms using a configurable
+CPI assumption (default 2.5%) and show real XIRR beside nominal XIRR. Save a
+named allocation from either panel and reload it in one tap. **Export CSV**
+downloads the cash-flow ledger; **Export JSON** downloads the current backtest.
+A header control switches light and dark themes and remembers the choice.
+
 Import historical CSVs from the dashboard: Trading 212 activity exports, IBKR
 Activity Statement CSV (`Deposits & Withdrawals`, `Dividends`, `Trades`) and
-Monzo transaction CSV. Preview with `dry_run` first. Re-importing the same
-file is idempotent. Uploads are capped at 10 MB and require a matching Origin.
+Monzo transaction CSV. Dropping a file opens a dry-run preview with new rows,
+duplicates, date range and GBP net. Confirm writes only the new rows.
+Re-importing the same file is idempotent. Uploads are capped at 10 MB and
+require a matching Origin.
 
 Read-only MCP tools at `/mcp` and `/mcp/`: `portfolio_overview`,
 `list_cashflows`, `run_backtest`, `compare_strategies` and `provider_status`.
@@ -228,6 +240,7 @@ The endpoint never returns secrets or tokens and never writes to the ledger.
 
 ```sh
 uv lock --check
+uv run --locked python -W error::SyntaxWarning -c "import alpholio.dashboard"
 uv run --locked python -m unittest discover -s tests -v
 ```
 
