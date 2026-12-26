@@ -62,8 +62,22 @@ CREATE TABLE IF NOT EXISTS balance_parts(
 );
 CREATE TABLE IF NOT EXISTS event_details(
     account INTEGER, external_id TEXT, status TEXT NOT NULL, description TEXT,
-    category TEXT, fx_to_base TEXT, PRIMARY KEY(account,external_id),
+    category TEXT, fx_to_base TEXT, flow_type TEXT,
+    excluded INTEGER NOT NULL DEFAULT 0,
+    transfer_pair_id TEXT,
+    internal_transfer INTEGER NOT NULL DEFAULT 0,
+    manual INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    exclude_locked INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(account,external_id),
     FOREIGN KEY(account,external_id) REFERENCES events(account,external_id)
+);
+CREATE TABLE IF NOT EXISTS cashflow_ids(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL,
+    external_id TEXT NOT NULL,
+    UNIQUE(account, external_id),
+    FOREIGN KEY(account, external_id) REFERENCES events(account, external_id)
 );
 CREATE VIEW IF NOT EXISTS posted_events AS
     SELECT a.provider, a.label, e.*, d.description, d.category, d.fx_to_base
@@ -130,6 +144,30 @@ def migrate(db):
     columns = {row[1] for row in db.execute("PRAGMA table_info(event_details)")}
     if "flow_type" not in columns:
         db.execute("ALTER TABLE event_details ADD COLUMN flow_type TEXT")
+    extras = (
+        ("excluded", "INTEGER NOT NULL DEFAULT 0"),
+        ("transfer_pair_id", "TEXT"),
+        ("internal_transfer", "INTEGER NOT NULL DEFAULT 0"),
+        ("manual", "INTEGER NOT NULL DEFAULT 0"),
+        ("note", "TEXT"),
+        ("exclude_locked", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    for name, decl in extras:
+        if name not in columns:
+            db.execute(f"ALTER TABLE event_details ADD COLUMN {name} {decl}")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS cashflow_ids(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account INTEGER NOT NULL,
+            external_id TEXT NOT NULL,
+            UNIQUE(account, external_id),
+            FOREIGN KEY(account, external_id) REFERENCES events(account, external_id)
+        )
+    """)
+    db.execute("""
+        INSERT OR IGNORE INTO cashflow_ids(account, external_id)
+        SELECT account, external_id FROM events
+    """)
     db.execute("DROP VIEW IF EXISTS provider_status")
     db.executescript("""
 CREATE VIEW IF NOT EXISTS provider_status AS
@@ -247,6 +285,7 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
         elif old == values and (previous_details or ("posted", None, None, None)) == details:
             db.execute("UPDATE event_details SET flow_type=? WHERE account=? AND external_id=?",
                        (flow_type, *identity))
+            db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
             continue
         elif (key[0] == "monzo" and old[1] == values[1] and old[3] == values[3]
               and previous_details and (previous_details[0] == "pending"
@@ -258,9 +297,15 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
                        (run, *values, *identity))
         else:
             raise ValueError("Conflicting event ID")
+        prior_flags = db.execute(
+            "SELECT excluded, transfer_pair_id, internal_transfer, manual, note, exclude_locked "
+            "FROM event_details WHERE account=? AND external_id=?", identity
+        ).fetchone()
         db.execute("INSERT OR REPLACE INTO event_details(account,external_id,status,description,"
-                   "category,fx_to_base,flow_type) VALUES(?,?,?,?,?,?,?)",
-                   (*identity, *details, flow_type))
+                   "category,fx_to_base,flow_type,excluded,transfer_pair_id,internal_transfer,"
+                   "manual,note,exclude_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (*identity, *details, flow_type, *(prior_flags or (0, None, 0, 0, None, 0))))
+        db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
 
     db.execute("UPDATE accounts SET cursor=?,last_run=? WHERE id=?", (batch.cursor, run, account))
     db.execute("UPDATE sync_runs SET account=?,finished_at=? WHERE id=?", (account, now(), run))

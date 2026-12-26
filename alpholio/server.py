@@ -22,7 +22,7 @@ from alpholio.assets import (
 )
 from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
 from alpholio.backtest.metrics import parse_cpi
-from alpholio.backtest.prices import PriceError, load_prices
+from alpholio.backtest.prices import PriceError, load_prices, price_status, refresh_prices
 from alpholio.connection_actions import (
     public_connections,
     save_oauth_meta,
@@ -44,11 +44,13 @@ from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.manual import ManualError, add_cashflow, delete_cashflow, patch_cashflow
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
 from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
 from alpholio.presets import PresetError, delete_preset, list_presets, save_preset
 from alpholio.sample import build_sample_db, is_sample
 from alpholio.sync import ingest_configured, prepare_storage
+from alpholio.transfers import TransferError, detect_transfers
 
 MAX_BODY = 32 * 1024
 OAUTH_TTL = 600
@@ -133,6 +135,12 @@ def _real(query, body=None):
     if "real" in body:
         return str(body.get("real")).lower() in {"1", "true", "yes", "on"}
     return _flag(query, "real")
+
+
+def _cache_path(settings):
+    if settings.price_cache:
+        return settings.price_cache
+    return settings.db.parent / "price-cache.json"
 
 
 def _prices(settings, symbols, live=False):
@@ -332,6 +340,15 @@ def handler_for(status):
                                                    cash_flows=rows)),
                                    "application/json")
                         return
+                    if path == "/api/prices/status":
+                        cache = _cache_path(status.settings)
+                        payload = price_status(
+                            csv_path=status.settings.price_series,
+                            cache_path=cache if cache.is_file() else None,
+                        )
+                        payload["sample"] = sample
+                        self._send(200, _json(payload), "application/json")
+                        return
                     if path == "/api/backtest":
                         weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
                         benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
@@ -411,7 +428,8 @@ def handler_for(status):
                 finally:
                     if db is not None:
                         db.close()
-            except (PriceError, ValueError, ConnectionError, ImportError, PresetError) as exc:
+            except (PriceError, ValueError, ConnectionError, ImportError, PresetError,
+                    ManualError, TransferError) as exc:
                 self._send(400, _json(dict(error=str(exc))), "application/json")
                 return
             except Exception:
@@ -448,7 +466,33 @@ def handler_for(status):
                 if path == "/api/presets":
                     self._save_preset()
                     return
-            except (ConnectionError, ImportError, ValueError, PresetError) as exc:
+                if path == "/api/cashflows":
+                    self._add_cashflow()
+                    return
+                if path == "/api/cashflows/detect-transfers":
+                    self._detect_transfers()
+                    return
+                if path == "/api/prices/refresh":
+                    self._refresh_prices()
+                    return
+            except (ConnectionError, ImportError, ValueError, PresetError,
+                    ManualError, TransferError) as exc:
+                self._json_error(400, str(exc))
+                return
+            except Exception:
+                self._json_error(503, "unavailable")
+                return
+            self._send(404, "not found\n", "text/plain; charset=utf-8")
+
+        def do_PATCH(self):
+            path = urlsplit(self.path).path
+            if not self._require_csrf():
+                return
+            try:
+                if path.startswith("/api/cashflows/"):
+                    self._patch_cashflow(path)
+                    return
+            except (ManualError, ValueError) as exc:
                 self._json_error(400, str(exc))
                 return
             except Exception:
@@ -467,7 +511,10 @@ def handler_for(status):
                 if path.startswith("/api/presets/"):
                     self._delete_preset(path)
                     return
-            except (ConnectionError, PresetError, ValueError) as exc:
+                if path.startswith("/api/cashflows/"):
+                    self._delete_cashflow(path)
+                    return
+            except (ConnectionError, PresetError, ValueError, ManualError) as exc:
                 self._json_error(400, str(exc))
                 return
             except Exception:
@@ -724,6 +771,77 @@ def handler_for(status):
                 return list_presets(db)
             finally:
                 db.close()
+
+        def _reject_sample_mutation(self, payload=None):
+            query = parse_qs(urlsplit(self.path).query)
+            if is_sample(query) or (payload or {}).get("sample"):
+                raise ManualError("Sample mode cannot change cash flows")
+
+        def _add_cashflow(self):
+            payload = self._read_json()
+            self._reject_sample_mutation(payload)
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                result = add_cashflow(db, payload)
+            finally:
+                db.close()
+            self._send(200, _json(result), "application/json")
+
+        def _cashflow_id(self, path):
+            parts = [item for item in path.split("/") if item]
+            if len(parts) != 3 or parts[0] != "api" or parts[1] != "cashflows":
+                raise ManualError("Unknown cash flow")
+            if parts[2] == "detect-transfers":
+                raise ManualError("Unknown cash flow")
+            return parts[2]
+
+        def _patch_cashflow(self, path):
+            payload = self._read_json()
+            self._reject_sample_mutation(payload)
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                result = patch_cashflow(db, self._cashflow_id(path), payload)
+            finally:
+                db.close()
+            self._send(200, _json(result), "application/json")
+
+        def _delete_cashflow(self, path):
+            query = parse_qs(urlsplit(self.path).query)
+            if is_sample(query):
+                raise ManualError("Sample mode cannot change cash flows")
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                result = delete_cashflow(db, self._cashflow_id(path))
+            finally:
+                db.close()
+            self._send(200, _json(result), "application/json")
+
+        def _detect_transfers(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = self._read_json() if length else {}
+            self._reject_sample_mutation(payload)
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                result = detect_transfers(db)
+            finally:
+                db.close()
+            self._send(200, _json(result), "application/json")
+
+        def _refresh_prices(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = self._read_json() if length else {}
+            query = parse_qs(urlsplit(self.path).query)
+            if is_sample(query) or payload.get("sample"):
+                # Sample preview can still refresh the host cache; it does not write the ledger.
+                pass
+            cache = _cache_path(status.settings)
+            result = refresh_prices(cache_path=cache)
+            code = 200 if result.get("ok") or result.get("error") else 200
+            self._send(code, _json(result), "application/json")
 
         def _delete_preset(self, path):
             query = parse_qs(urlsplit(self.path).query)

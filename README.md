@@ -136,19 +136,26 @@ The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
 `/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
-`/api/planning`, `/api/projection`, `/api/presets`, `/api/export/cashflows.csv`
-and `/api/export/backtest.json` are read-only JSON or downloads. Pass `sample=1` to
-preview an in-memory sample ledger without writing to SQLite. `POST /api/import/csv/preview`
-parses a Trading 212, IBKR or Monzo CSV and reports new versus duplicate rows
-without writing. `POST /api/import/csv` commits the same file. `POST /api/presets`
-and `DELETE /api/presets/<id>` store named allocations on the ledger.
+`/api/planning`, `/api/projection`, `/api/presets`, `/api/prices/status`,
+`/api/export/cashflows.csv` and `/api/export/backtest.json` are read-only JSON
+or downloads. Pass `sample=1` to preview an in-memory sample ledger without
+writing to SQLite. `POST /api/import/csv/preview` parses a Trading 212, IBKR or
+Monzo CSV and reports new versus duplicate rows without writing.
+`POST /api/import/csv` commits the same file. `POST /api/presets` and
+`DELETE /api/presets/<id>` store named allocations on the ledger.
+`POST /api/cashflows` adds a manual cash flow. `PATCH /api/cashflows/<id>`
+toggles exclude or updates a note. `DELETE /api/cashflows/<id>` removes a
+manual row. `POST /api/cashflows/detect-transfers` persists internal-transfer
+pairs. `POST /api/prices/refresh` reloads cached quotes and reports offline
+errors without crashing. Mutations check Origin and never write sample data.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
 Responses of 512 bytes or more are gzip-compressed when the client sends
 `Accept-Encoding: gzip`. `/healthz`, `/readyz` and `/mcp` stay uncompressed.
 `GET /manifest.webmanifest`, `/favicon.ico` and `/icon.svg` support installing
-the dashboard as a standalone app.
+the dashboard as a standalone app. The cash-flow timeline can add a manual
+row for accounts such as a pension, NS&I or house fund.
 
 Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
 `isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
@@ -197,7 +204,11 @@ UI work offline. Point `--prices` or `PRICE_SERIES` at a CSV with
 JSON series. `--live` may fetch public quotes when online; tests never do.
 Bank spending is excluded unless `--include-bank-spending` is set. Broker
 deposits and withdrawals are the default funding source so Monzo transfers are
-not double-counted.
+not double-counted. Alpholio also matches an outflow in one account to an
+inflow in a different account when the absolute GBP amounts are equal and the
+London dates are at most two days apart. Matched rows are badged
+`Internal transfer`. The bank-side outflow is excluded from savings-rate and
+combined totals by default; each row has an Exclude/Include toggle.
 
 The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
@@ -233,7 +244,8 @@ Re-importing the same file is idempotent. Uploads are capped at 10 MB and
 require a matching Origin.
 
 Read-only MCP tools at `/mcp` and `/mcp/`: `portfolio_overview`,
-`list_cashflows`, `run_backtest`, `compare_strategies` and `provider_status`.
+`list_cashflows`, `run_backtest`, `compare_strategies`, `planning_summary`
+and `provider_status`.
 The endpoint never returns secrets or tokens and never writes to the ledger.
 
 ## Offline checks

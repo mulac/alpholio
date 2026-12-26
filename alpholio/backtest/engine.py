@@ -89,6 +89,8 @@ def extract_flows(rows, *, include_bank_spending=False):
     """Turn classified ledger rows into dated GBP cash-flow buckets."""
     flows = []
     for row in rows:
+        if row.get("excluded"):
+            continue
         if row["amount_base"] is None:
             raise ValueError("Cash flow is missing a GBP conversion rate")
         amount = Decimal(row["amount_base"])
@@ -298,9 +300,10 @@ DEFAULT_COMPARE = (
 
 def ledger_flows(db, *, include_bank_spending=False, include_bank_transfers=False, base=BASE):
     rows = cash_flows(db, base=base)
-    selected = rows if include_bank_transfers or include_bank_spending else [
-        row for row in rows if row["provider"] in BROKERS
-    ] or rows
+    usable = [row for row in rows if not row.get("excluded")]
+    selected = usable if include_bank_transfers or include_bank_spending else [
+        row for row in usable if row["provider"] in BROKERS or row["provider"] == "manual"
+    ] or usable
     return rows, extract_flows(selected, include_bank_spending=include_bank_spending)
 
 

@@ -7,6 +7,7 @@ from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.planning import planning_snapshot, sample_as_of
 from alpholio.sample import build_sample_db
 from alpholio.sync import prepare_storage
 
@@ -63,6 +64,18 @@ TOOLS = (
         inputSchema=dict(
             type="object",
             properties=dict(sample=dict(type="boolean")),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="planning_summary",
+        description="UK ISA allowance, 3/6/12-month contribution pace and monthly savings. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(
+                sample=dict(type="boolean", description="Use the in-memory sample ledger"),
+                as_of=dict(type="string", description="ISO date for the planning snapshot"),
+            ),
             additionalProperties=False,
         ),
     ),
@@ -183,6 +196,24 @@ def call_tool(settings, name, arguments, prices_loader):
                 annual=payload["cash_flows"]["annual"],
             )
             return payload
+        if name == "planning_summary":
+            as_of = arguments.get("as_of")
+            day = None
+            if as_of:
+                from datetime import date
+                day = date.fromisoformat(str(as_of))
+            elif sample:
+                day = sample_as_of(db)
+            snapshot = planning_snapshot(db, configured, as_of=day, sample=sample)
+            overview_data = overview(db, configured)
+            return dict(
+                sample=sample,
+                as_of=snapshot["as_of"],
+                isa=snapshot["isa"],
+                pace=snapshot["pace"],
+                monthly_savings=overview_data.get("monthly_savings"),
+                portfolio=snapshot["portfolio"],
+            )
         if name == "compare_strategies":
             rebalance = arguments.get("rebalance") or "on_flow"
             cost_bps = int(arguments.get("cost_bps") or 0)

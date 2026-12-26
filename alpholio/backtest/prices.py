@@ -146,6 +146,120 @@ def fetch_live(symbols, *, currency=BASE):
     return series
 
 
+DISPLAY_TICKERS = {
+    "VWRL": "VWRL.L",
+    "VUSA": "VUSA.L",
+    "CASH": "CASH",
+}
+BENCHMARK_TICKERS = ("VWRL.L", "VUSA.L", "VWRL", "VUSA", "CASH")
+
+
+def cache_meta_path(cache_path):
+    path = Path(cache_path)
+    return path.with_name(path.name + ".meta.json")
+
+
+def _coverage(series):
+    rows = []
+    for symbol, item in sorted(series.items()):
+        days = sorted(item["closes"])
+        rows.append(dict(
+            ticker=DISPLAY_TICKERS.get(symbol, symbol),
+            symbol=symbol,
+            currency=item["currency"],
+            kind=item["kind"],
+            first_date=days[0].isoformat() if days else None,
+            last_date=days[-1].isoformat() if days else None,
+            row_count=len(days),
+        ))
+    return rows
+
+
+def price_status(*, csv_path=None, cache_path=None):
+    last_refresh = None
+    source = "fixture"
+    error = None
+    series = {}
+    try:
+        if csv_path and Path(csv_path).is_file():
+            series = load_csv(csv_path)
+            source = "csv"
+        elif cache_path and Path(cache_path).is_file():
+            series = load_cache(cache_path)
+            source = "cache"
+            meta = cache_meta_path(cache_path)
+            if meta.is_file():
+                last_refresh = json.loads(meta.read_text()).get("refreshed_at")
+            else:
+                last_refresh = datetime_mtime(cache_path)
+        else:
+            series = load_fixture()
+            source = "fixture"
+    except (OSError, PriceError, json.JSONDecodeError, KeyError, ValueError) as exc:
+        error = str(exc) or type(exc).__name__
+        series = load_fixture()
+        source = "fixture"
+    tickers = _coverage(series)
+    present = {row["ticker"] for row in tickers} | {row["symbol"] for row in tickers}
+    for ticker in ("VWRL.L", "VUSA.L"):
+        if ticker not in present and ticker.split(".")[0] not in present:
+            tickers.append(dict(ticker=ticker, symbol=ticker.split(".")[0], currency="GBP",
+                                kind=None, first_date=None, last_date=None, row_count=0))
+    return dict(
+        ok=error is None,
+        source=source,
+        tickers=tickers,
+        last_refresh=last_refresh,
+        cache_path=None if cache_path is None else str(cache_path),
+        offline=offline(),
+        error=error,
+    )
+
+
+def datetime_mtime(path):
+    stamp = Path(path).stat().st_mtime
+    from datetime import UTC, datetime
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
+
+
+def refresh_prices(*, symbols=None, cache_path=None, currency=BASE):
+    """Refresh the JSON price cache. Network and offline failures stay in the payload."""
+    wanted = tuple(symbols or ("VWRL", "VUSA", "CASH"))
+    if not cache_path:
+        return dict(ok=False, error="PRICE_CACHE is not configured", source="fixture",
+                    tickers=_coverage(load_fixture()), last_refresh=None, offline=offline())
+    try:
+        if offline():
+            raise PriceError("Live price fetch is disabled")
+        series = fetch_live(wanted, currency=currency)
+        save_cache(cache_path, series)
+        from datetime import UTC, datetime
+        refreshed = datetime.now(UTC).isoformat(timespec="seconds")
+        cache_meta_path(cache_path).write_text(json.dumps(dict(refreshed_at=refreshed)))
+        status = price_status(cache_path=cache_path)
+        status["ok"] = True
+        status["refreshed"] = True
+        return status
+    except Exception as exc:
+        status = price_status(cache_path=cache_path)
+        status["ok"] = False
+        status["refreshed"] = False
+        status["error"] = _refresh_error(exc)
+        return status
+
+
+def _refresh_error(exc):
+    text = str(exc) or type(exc).__name__
+    lowered = text.lower()
+    if offline() or "disabled" in lowered:
+        return "Live price fetch is disabled"
+    if "404" in text or "not found" in lowered:
+        return "Market data provider returned no quotes"
+    if any(token in lowered for token in ("connect", "timed out", "timeout", "network", "offline")):
+        return "Could not reach the market data provider"
+    return "Could not refresh market data"
+
+
 def load_prices(*, symbols, csv_path=None, cache_path=None, live=False, currency=BASE):
     if csv_path:
         series = load_csv(csv_path, currency=currency)

@@ -87,6 +87,14 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .export-link{display:inline-flex;align-items:center;justify-content:center;min-height:2.75rem;padding:.45rem .7rem;border:1px solid var(--line);background:var(--card);color:var(--ink);text-decoration:none}
 .saved-presets{display:flex;flex-wrap:wrap;gap:.45rem;margin:.3rem 0 .7rem}
 .saved-presets button{background:var(--chip);color:var(--ink);border-color:var(--line)}
+.drawer{display:none;margin:.5rem 0 1rem}
+.drawer.on{display:block}
+.row-actions{display:flex;flex-wrap:wrap;gap:.35rem}
+.row-actions button{min-height:2.2rem;padding:.3rem .5rem;font-size:.85rem}
+.badge.transfer{background:var(--chip);color:var(--ink)}
+.market-strip{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;margin:.4rem 0 .8rem;padding:.55rem .7rem;border:1px solid var(--line);background:var(--card)}
+.market-strip .muted{font-size:.9rem}
+tr.excluded td,article.excluded{opacity:.62}
 @media (max-width: 640px){
   header,main{padding:.85rem}
   #sync-all-status{padding:0 .85rem}
@@ -182,9 +190,38 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
   <section id="providers"><h2>Provider sync health</h2>
     <div class="hero"><button type="button" id="sync-all-providers">Sync all</button><span class="muted">Refresh every configured provider in one tap.</span></div>
     <div id="health"></div></section>
-  <section id="flows"><h2>Cash-flow timeline</h2><div id="flows-table"></div>
+  <section id="flows"><h2>Cash-flow timeline</h2>
+    <div class="hero">
+      <button type="button" id="add-cashflow-toggle">+ Add cash flow</button>
+      <button type="button" class="secondary" id="detect-transfers">Detect internal transfers</button>
+      <span class="muted">Matched Monzo ↔ broker moves are badged Internal transfer and kept out of savings totals.</span>
+    </div>
+    <div class="card drawer" id="cashflow-drawer">
+      <form id="cashflow-form">
+        <label>Date <input name="date" id="cf-date" type="date" required></label>
+        <label>Account <input name="account" id="cf-account" placeholder="Manual Pension" maxlength="80" required></label>
+        <label>Kind
+          <select name="kind" id="cf-kind">
+            <option value="deposit">deposit</option>
+            <option value="withdrawal">withdrawal</option>
+            <option value="dividend">dividend</option>
+            <option value="fee">fee</option>
+          </select>
+        </label>
+        <label>Amount (£) <input name="amount" id="cf-amount" type="number" step="0.01" required></label>
+        <label>Note <input name="note" id="cf-note" maxlength="240" placeholder="Optional note"></label>
+        <button type="submit">Save cash flow</button>
+      </form>
+      <p class="status-line" id="cashflow-form-status"></p>
+    </div>
+    <p class="status-line" id="cashflow-status"></p>
+    <div id="flows-table"></div>
     <h2>Monthly breakdown</h2><div id="monthly"></div></section>
   <section id="backtest"><h2>Backtest scenario runner</h2>
+    <div class="market-strip" id="market-strip">
+      <div><strong>Market data</strong> <span class="muted" id="market-status">Checking cached prices…</span></div>
+      <button type="button" class="secondary" id="refresh-prices">Refresh</button>
+    </div>
     <div class="chips" id="preset-chips">
       <button type="button" data-weights="VWRL:1" data-benchmark="VWRL">100% VWRL</button>
       <button type="button" data-weights="VWRL:0.6,VUSA:0.4" data-benchmark="VWRL">60/40 VWRL/VUSA</button>
@@ -311,8 +348,17 @@ function cards(items, kind){
   if(!items.length) return "<div class='stack-cards'><article class='"+kind+"'><span class=muted>None yet.</span></article></div>";
   return "<div class=stack-cards>"+items.join("")+"</div>";
 }
+function flowBadge(f){
+  return f.internal_transfer ? " <span class='badge transfer'>Internal transfer</span>" : "";
+}
+function flowActions(f){
+  const excludeLabel = f.excluded ? "Include" : "Exclude";
+  let html = "<div class=row-actions><button type=button class=secondary data-flow-exclude='"+esc(f.id)+"' data-excluded='"+(f.excluded?"0":"1")+"'>"+excludeLabel+"</button>";
+  if(f.manual) html += "<button type=button class=danger data-flow-delete='"+esc(f.id)+"'>Delete</button>";
+  return html+"</div>";
+}
 function flowCards(rows){
-  return cards(rows.map(f=>"<article class=flow-card><strong>"+gbp(f.amount_base)+"</strong><span class=muted>"+esc(f.flow_type)+" · "+esc(f.provider)+"/"+esc(f.label)+"</span><div class=kv><span>When</span><span>"+when(f.occurred_at)+"</span><span>Native</span><span>"+esc(f.amount)+" "+esc(f.currency)+"</span><span>Detail</span><span>"+esc(f.description||f.kind)+"</span></div></article>"), "flow-card");
+  return cards(rows.map(f=>"<article class='flow-card"+(f.excluded?" excluded":"")+"'><strong>"+gbp(f.amount_base)+"</strong><span class=muted>"+esc(f.flow_type)+" · "+esc(f.provider)+"/"+esc(f.label)+flowBadge(f)+"</span><div class=kv><span>When</span><span>"+when(f.occurred_at)+"</span><span>Native</span><span>"+esc(f.amount)+" "+esc(f.currency)+"</span><span>Detail</span><span>"+esc(f.description||f.kind)+"</span></div>"+flowActions(f)+"</article>"), "flow-card");
 }
 function monthCards(months){
   return cards(months.map(([m,v])=>"<article class=month-card><strong>"+esc(m)+"</strong><div class=kv><span>Deposit</span><span>"+gbp(v.deposit||0)+"</span><span>Withdrawal</span><span>"+gbp(v.withdrawal||0)+"</span><span>Dividend</span><span>"+gbp(v.dividend||0)+"</span><span>Interest</span><span>"+gbp(v.interest||0)+"</span><span>Fee</span><span>"+gbp(v.fee||0)+"</span><span>Spending</span><span>"+gbp(v.spending||0)+"</span><span>Transfer</span><span>"+gbp(v.transfer||0)+"</span></div></article>"), "month-card");
@@ -328,6 +374,13 @@ function setSample(on){
   sampleMode = !!on;
   document.getElementById("sample-banner").classList.toggle("on", sampleMode);
   document.getElementById("sample-cta").style.display = sampleMode ? "none" : "flex";
+  setStatus("cashflow-status", "", null);
+  setStatus("cashflow-form-status", "", null);
+}
+function noteCashflow(text, ok){
+  setStatus("cashflow-status", text, ok);
+  const el = document.getElementById("cashflow-status");
+  if(el && text) el.scrollIntoView({block:"nearest", behavior:"smooth"});
 }
 function monthFlows(monthly){
   return Object.entries(monthly||{}).map(([month,v])=>{
@@ -453,11 +506,15 @@ async function load(){
     ["Provider","Label","Status","Last success","Last error","Events"],
     providers.providers.map(p=>[p.provider,p.label,"<span class="+p.status+">"+p.status+"</span>",
       when(p.last_success_at), p.last_error||"—", p.events]));
-  const recent = flows.cash_flows.slice(-80).reverse();
+  const recent = flows.cash_flows.slice(-120).reverse();
   document.getElementById("flows-table").innerHTML = table(
-    ["When","Provider","Type","Native","GBP","Description"],
-    recent.map(f=>[when(f.occurred_at),f.provider+"/"+f.label,f.flow_type,
-      f.amount+" "+f.currency, f.amount_base||"—", f.description||f.kind]), true) + flowCards(recent);
+    ["When","Provider","Type","Native","GBP","Description","Actions"],
+    recent.map(f=>[when(f.occurred_at),f.provider+"/"+f.label,
+      esc(f.flow_type)+(f.internal_transfer?" <span class='badge transfer'>Internal transfer</span>":"")+(f.excluded?" <span class=badge>Excluded</span>":""),
+      f.amount+" "+f.currency, f.amount_base||"—", esc(f.description||f.kind), flowActions(f)]), true) + flowCards(recent);
+  document.querySelectorAll("#flows-table tbody tr").forEach((tr, idx)=>{
+    if(recent[idx] && recent[idx].excluded) tr.classList.add("excluded");
+  });
   const months = Object.entries(overview.monthly||{});
   document.getElementById("monthly").innerHTML = table(
     ["Month","Deposit","Withdrawal","Dividend","Interest","Fee","Spending","Transfer"],
@@ -466,6 +523,7 @@ async function load(){
   const total = (overview.accounts||[]).reduce((sum,a)=>sum+Number(a.total||0),0);
   if(total) document.getElementById("plan-start").value = String(Math.round(total));
   await loadPlanning();
+  await loadMarketStatus();
 }
 async function runBacktest(ev){
   if(ev) ev.preventDefault();
@@ -921,6 +979,67 @@ function fillMonzoAccounts(result){
 async function loadConnections(){
   renderConnections(await api("/api/connections"));
 }
+async function loadMarketStatus(){
+  const el = document.getElementById("market-status");
+  if(!el) return;
+  try{
+    const data = await api(withSample("/api/prices/status"));
+    const tickers = (data.tickers||[]).filter(t=>t.row_count).slice(0,4)
+      .map(t=>t.ticker+" "+(t.first_date||"?")+"→"+(t.last_date||"?")+" · "+t.row_count+" rows").join(" · ");
+    el.textContent = (data.source||"fixture")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
+  }catch(err){ el.textContent = err.message; }
+}
+document.getElementById("refresh-prices").onclick = async ()=>{
+  const el = document.getElementById("market-status");
+  el.textContent = "Refreshing…";
+  try{
+    const data = await api("/api/prices/refresh",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    if(!data.ok){ el.textContent = data.error || "Could not refresh market data"; return; }
+    await loadMarketStatus();
+  }catch(err){ el.textContent = err.message; }
+};
+document.getElementById("add-cashflow-toggle").onclick = ()=>{
+  document.getElementById("cashflow-drawer").classList.toggle("on");
+};
+document.getElementById("detect-transfers").onclick = async ()=>{
+  if(sampleMode){ noteCashflow("Sample preview already shows matched transfers. Exit preview to detect on your ledger.", false); return; }
+  try{
+    const result = await api("/api/cashflows/detect-transfers",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    await load();
+    noteCashflow("Matched "+result.pairs+" internal transfer pair(s).", true);
+  }catch(err){ noteCashflow(err.message, false); }
+};
+document.getElementById("cashflow-form").addEventListener("submit", async ev=>{
+  ev.preventDefault();
+  if(sampleMode){ noteCashflow("Exit sample preview before adding a cash flow.", false); return; }
+  const payload = Object.fromEntries(new FormData(ev.target).entries());
+  try{
+    await api("/api/cashflows",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    ev.target.reset();
+    setStatus("cashflow-form-status","Cash flow saved.", true);
+    await load();
+    noteCashflow("Cash flow saved.", true);
+  }catch(err){ setStatus("cashflow-form-status", err.message, false); noteCashflow(err.message, false); }
+});
+document.getElementById("flows-table").addEventListener("click", async ev=>{
+  const exclude = ev.target.closest("[data-flow-exclude]");
+  const remove = ev.target.closest("[data-flow-delete]");
+  if(!exclude && !remove) return;
+  if(sampleMode){ noteCashflow("Exit sample preview before changing cash flows.", false); return; }
+  try{
+    if(exclude){
+      const excluded = exclude.getAttribute("data-excluded")==="1";
+      await api("/api/cashflows/"+exclude.getAttribute("data-flow-exclude"),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({excluded: excluded})});
+      await load();
+      noteCashflow(excluded ? "Cash flow excluded from totals." : "Cash flow included in totals.", true);
+    } else {
+      await api("/api/cashflows/"+remove.getAttribute("data-flow-delete"),{method:"DELETE"});
+      await load();
+      noteCashflow("Manual cash flow deleted.", true);
+    }
+    setStatus("cashflow-form-status", "", null);
+  }catch(err){ noteCashflow(err.message, false); }
+});
 document.getElementById("connections-grid").addEventListener("submit", async ev=>{
   const form = ev.target.closest("form");
   if(!form) return;
