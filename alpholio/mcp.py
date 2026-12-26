@@ -2,7 +2,7 @@
 
 import json
 
-from alpholio.backtest.engine import parse_weights, run
+from alpholio.backtest.engine import compare_strategies, parse_weights, run
 from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
@@ -63,6 +63,20 @@ TOOLS = (
         inputSchema=dict(
             type="object",
             properties=dict(sample=dict(type="boolean")),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="compare_strategies",
+        description="Replay the same cash-flow ledger against 2–4 named allocations. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(
+                strategies=dict(description="Two to four named allocations, or omit for the default 4-way set"),
+                rebalance=dict(type="string"),
+                cost_bps=dict(type="integer"),
+                sample=dict(type="boolean"),
+            ),
             additionalProperties=False,
         ),
     ),
@@ -168,6 +182,26 @@ def call_tool(settings, name, arguments, prices_loader):
                 monthly=payload["cash_flows"]["monthly"],
                 annual=payload["cash_flows"]["annual"],
             )
+            return payload
+        if name == "compare_strategies":
+            rebalance = arguments.get("rebalance") or "on_flow"
+            cost_bps = int(arguments.get("cost_bps") or 0)
+            specs = arguments.get("strategies")
+            from alpholio.backtest.engine import parse_strategy_list
+            parsed = parse_strategy_list(specs)
+            symbols = []
+            for spec in parsed:
+                symbols.extend(spec["weights"])
+            symbols.append("CASH")
+            prices = prices_loader(tuple(dict.fromkeys(symbols)))
+            payload = compare_strategies(db, prices, parsed, rebalance=rebalance, cost_bps=cost_bps)
+            payload["sample"] = sample
+            payload["summary"] = [
+                dict(name=book["name"], terminal_value=book["metrics"]["terminal_value"],
+                     net_profit=book["metrics"]["net_profit"], xirr=book["metrics"]["xirr"],
+                     twr=book["metrics"]["twr"], max_drawdown=book["metrics"]["max_drawdown"])
+                for book in payload["strategies"]
+            ]
             return payload
         raise ValueError("Unknown tool")
     finally:

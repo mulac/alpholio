@@ -135,11 +135,17 @@ successful ingestion. A failed run stores the error class without response detai
 The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
-`/api/cashflows` and `/api/backtest` are read-only JSON. Pass `sample=1` to
+`/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
+`/api/planning` and `/api/projection` are read-only JSON. Pass `sample=1` to
 preview an in-memory sample ledger without writing to SQLite. `POST /api/import/csv`
-accepts Trading 212, IBKR and Monzo CSV exports. `POST /mcp` and `POST /mcp/`
+accepts Trading 212, IBKR and Monzo CSV exports. `POST /api/connections/sync-all`
+refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
+Responses of 512 bytes or more are gzip-compressed when the client sends
+`Accept-Encoding: gzip`. `/healthz`, `/readyz` and `/mcp` stay uncompressed.
+`GET /manifest.webmanifest`, `/favicon.ico` and `/icon.svg` support installing
+the dashboard as a standalone app.
 
 Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
 `isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
@@ -197,9 +203,17 @@ versus benchmark terminals. Fixture prices are total-return series in GBP.
 The dashboard draws interactive SVG charts for contributions versus strategy
 and benchmark, underwater drawdown, and monthly cash flow. Preset chips run
 `100% VWRL`, `60/40 VWRL/VUSA`, `100% S&P 500 (VUSA)` and equal-weight with
-one tap. If the ledger has no funding yet, **Preview with sample portfolio**
-loads 24 months of invented ISA, Invest, IBKR and Monzo history in memory.
-A **Sample data** banner stays visible until you exit preview.
+one tap. **Compare Strategies** replays the same ledger against `100% VWRL`,
+`100% VUSA`, `60/40 VWRL/VUSA` and `80/20 Global/Cash` (weights are editable)
+and ranks the books by XIRR and max drawdown. The UK ISA panel tracks
+subscriptions from 6 April to 5 April against the £20,000 allowance, days left
+in the tax year, and trailing 3-, 6- and 12-month contribution pace. The
+milestone planner compounds a starting portfolio and monthly amount at a
+chosen real return toward £500k, £1M or £3.5M. If the ledger has no funding
+yet, **Preview with sample portfolio** loads 24 months of invented ISA,
+Invest, IBKR and Monzo history in memory. A **Sample data** banner stays
+visible until you exit preview. **Sync all** refreshes every configured
+provider. On a phone, cash-flow and monthly tables become stacked cards.
 
 Import historical CSVs from the dashboard: Trading 212 activity exports, IBKR
 Activity Statement CSV (`Deposits & Withdrawals`, `Dividends`, `Trades`) and
@@ -207,8 +221,8 @@ Monzo transaction CSV. Preview with `dry_run` first. Re-importing the same
 file is idempotent. Uploads are capped at 10 MB and require a matching Origin.
 
 Read-only MCP tools at `/mcp` and `/mcp/`: `portfolio_overview`,
-`list_cashflows`, `run_backtest` and `provider_status`. The endpoint never
-returns secrets or tokens and never writes to the ledger.
+`list_cashflows`, `run_backtest`, `compare_strategies` and `provider_status`.
+The endpoint never returns secrets or tokens and never writes to the ledger.
 
 ## Offline checks
 
