@@ -161,11 +161,18 @@ tickers fall back to the recorded currency with basis `recorded`. Mutations
 check Origin and never write sample data.
 Optional `provider` and `account` query parameters on `/api/backtest` and
 `/api/backtest/compare` replay one account; omit them for the combined portfolio.
+`/api/backtest/compare` accepts `series_resolution=auto` (default) or
+`series_resolution=daily`. Auto keeps summary metrics at full daily resolution
+and returns at most about 300 chart points, preserving the first date, last
+date, peak and trough. Daily returns every trading-day chart point.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
 Responses of 512 bytes or more are gzip-compressed when the client sends
 `Accept-Encoding: gzip`. `/healthz`, `/readyz` and `/mcp` stay uncompressed.
+The dashboard HTML is served with `Cache-Control: no-cache` and an ETag.
+Hashed `/static/dashboard.<hash>.css` and `.js` files use long-lived immutable
+caching, so a deploy changes the hash and browsers fetch the new assets.
 `GET /manifest.webmanifest`, `/favicon.ico` and `/icon.svg` support installing
 the dashboard as a standalone app. The cash-flow timeline can add a manual
 row for accounts such as a pension, NS&I or house fund.
