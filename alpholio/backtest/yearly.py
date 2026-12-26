@@ -22,13 +22,53 @@ def _day(point):
     return date.fromisoformat(point["date"])
 
 
-def year_label(year, *, as_of=None):
-    """Completed years stay numeric. The in-progress as-of year is marked YTD."""
+PARTIAL_START_CUTOFF = 15  # A start after 15 January is a partial calendar year.
+MONTH_ABBR = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _month_abbr(day):
+    return MONTH_ABBR[day.month - 1]
+
+
+def year_is_partial(year, *, as_of=None, start=None):
+    """True when the year starts after 15 January or is the current incomplete year."""
+    if start is not None and start > date(year, 1, PARTIAL_START_CUTOFF):
+        return True
     if year == 2026 and (as_of is None or as_of < date(2026, 12, 31)):
-        return "2026 YTD"
+        return True
     if as_of is not None and year == as_of.year and as_of < date(year, 12, 31):
+        return True
+    return False
+
+
+def year_label(year, *, as_of=None, start=None):
+    """Completed years stay numeric. Partial starts and the in-progress year are marked."""
+    start_partial = start is not None and start > date(year, 1, PARTIAL_START_CUTOFF)
+    current_incomplete = False
+    if year == 2026 and (as_of is None or as_of < date(2026, 12, 31)):
+        current_incomplete = True
+    elif as_of is not None and year == as_of.year and as_of < date(year, 12, 31):
+        current_incomplete = True
+    month = _month_abbr(start) if start_partial else None
+    if current_incomplete and start_partial:
+        return f"{year} (from {month}) YTD"
+    if current_incomplete:
         return f"{year} YTD"
+    if start_partial:
+        return f"{year} (from {month})"
     return str(year)
+
+
+def coverage_for_year(series, year):
+    """First and last observation dates that fall inside a calendar year."""
+    days = [_day(point) for point in series or [] if point.get("date")]
+    in_year = [day for day in days if day.year == year]
+    if not in_year:
+        return None, None
+    return in_year[0], in_year[-1]
 
 
 def _index_points(series, *, real=False, snapshot=None, as_of=None):
@@ -55,9 +95,11 @@ def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None)
     """TWR return for a calendar year. Uses the prior year-end index when present."""
     points = _index_points(series, real=real, snapshot=snapshot, as_of=as_of)
     in_year = [item for item in points if item[0].year == year]
+    coverage_start, coverage_end = coverage_for_year(series, year)
     if not in_year:
         return dict(year=year, label=year_label(year, as_of=as_of), available=False,
-                    nominal=None, real=None, start=None, end=None)
+                    partial=False, nominal=None, real=None, start=None, end=None,
+                    start_date=None, end_date=None)
     prior = [item for item in points if item[0] < date(year, 1, 1)]
     start_day, start_level, _ = prior[-1] if prior else in_year[0]
     end_day, end_level, _ = in_year[-1]
@@ -66,12 +108,16 @@ def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None)
     else:
         change = end_level / start_level - ONE
     key = "real" if real else "nominal"
+    label_as_of = as_of or end_day
     payload = dict(
         year=year,
-        label=year_label(year, as_of=end_day),
+        label=year_label(year, as_of=label_as_of, start=coverage_start),
         available=True,
+        partial=year_is_partial(year, as_of=label_as_of, start=coverage_start),
         start=start_day.isoformat(),
         end=end_day.isoformat(),
+        start_date=None if coverage_start is None else coverage_start.isoformat(),
+        end_date=None if coverage_end is None else coverage_end.isoformat(),
         nominal=None,
         real=None,
     )
@@ -133,12 +179,16 @@ def strategy_yearly(book, *, snapshot=None, as_of=None):
     for year in CALENDAR_YEARS:
         nominal = calendar_year_return(series, year, real=False, snapshot=snapshot, as_of=as_of)
         real = calendar_year_return(series, year, real=True, snapshot=snapshot, as_of=as_of)
+        coverage_start, coverage_end = coverage_for_year(series, year)
         returns.append(dict(
             year=year,
-            label=year_label(year, as_of=as_of),
+            label=year_label(year, as_of=as_of, start=coverage_start),
             available=nominal["available"],
+            partial=year_is_partial(year, as_of=as_of, start=coverage_start) if nominal["available"] else False,
             start=nominal["start"],
             end=nominal["end"],
+            start_date=None if coverage_start is None else coverage_start.isoformat(),
+            end_date=None if coverage_end is None else coverage_end.isoformat(),
             nominal=nominal["nominal"],
             real=real["real"] if real["available"] else None,
         ))
@@ -179,12 +229,21 @@ def yearly_analytics(compare_payload, *, snapshot=None):
     books = list(compare_payload.get("strategies") or [])
     actual = compare_payload.get("actual_portfolio")
     strategies = [strategy_yearly(book, snapshot=snapshot, as_of=as_of) for book in books]
+    label_series = []
+    if actual and actual.get("series"):
+        label_series = actual.get("series") or []
+    elif books:
+        label_series = books[0].get("series") or []
+    year_labels = []
+    for year in CALENDAR_YEARS:
+        coverage_start, _coverage_end = coverage_for_year(label_series, year)
+        year_labels.append(year_label(year, as_of=as_of, start=coverage_start))
     payload = dict(
         as_of=as_of_text,
         requested_as_of=compare_payload.get("requested_as_of"),
         effective_as_of=compare_payload.get("effective_as_of") or as_of_text,
         currency=compare_payload.get("currency") or "GBP",
-        years=[year_label(year, as_of=as_of) for year in CALENDAR_YEARS],
+        years=year_labels,
         calendar_years=list(CALENDAR_YEARS),
         strategies=strategies,
         inflation_index="CPIH",

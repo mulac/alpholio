@@ -3,6 +3,18 @@
 from decimal import Decimal, localcontext
 
 from alpholio.database import number
+from alpholio.uk_tax import (
+    CGT_ANNUAL_EXEMPT,
+    DEFAULT_TAX_BAND,
+    DEFAULT_TAX_YEAR,
+    DIVIDEND_ALLOWANCE,
+    ISA_ALLOWANCE,
+    cgt_rate as hmrc_cgt_rate,
+    dividend_rate as hmrc_dividend_rate,
+    parse_tax_band,
+    serialise_schedule,
+    tax_drag_assumption,
+)
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -11,9 +23,8 @@ DEFAULT_HORIZON = 20
 MIN_HORIZON = 5
 MAX_HORIZON = 30
 MAX_TARGET_YEARS = 80
-ISA_ALLOWANCE = Decimal("20000")
 CGT_RATE = Decimal("0.24")
-CGT_ALLOWANCE = Decimal("3000")
+CGT_ALLOWANCE = CGT_ANNUAL_EXEMPT
 BANDS = (
     ("conservative", Decimal("0.03")),
     ("base", Decimal("0.05")),
@@ -165,26 +176,30 @@ def horizon_path(*, start, monthly, annual_rate, years):
     )
 
 
-def _tax_gia(start_value, grown, contribution):
-    """Apply 24% CGT on realised gains above the £3,000 annual allowance."""
+def _tax_gia(start_value, grown, contribution, *, cgt_rate=CGT_RATE):
+    """Apply the selected CGT rate on realised gains above the £3,000 annual allowance."""
     gain = grown - start_value - contribution
     taxable = gain - CGT_ALLOWANCE
-    tax = taxable * CGT_RATE if taxable > 0 else ZERO
+    tax = taxable * cgt_rate if taxable > 0 else ZERO
     return grown - tax, tax, gain
 
 
-def isa_vs_gia(*, start=0, monthly=0, annual_rate=Decimal("0.05"), years=DEFAULT_HORIZON):
+def isa_vs_gia(*, start=0, monthly=0, annual_rate=Decimal("0.05"), years=DEFAULT_HORIZON,
+               tax_band=DEFAULT_TAX_BAND, tax_year=DEFAULT_TAX_YEAR):
     """Illustrate filling the £20,000 ISA allowance versus holding new money in a GIA.
 
     Starting value compounds with no extra CGT in both paths so the comparison
     isolates future contributions. Each year the first £20,000 of new money can
-    enter the ISA. GIA gains are treated as realised annually and taxed at 24%
-    above the £3,000 capital-gains allowance.
+    enter the ISA. GIA gains are treated as realised annually and taxed at the
+    selected UK tax-band CGT rate above the £3,000 capital-gains allowance.
     """
     start = parse_money(start, name="Starting portfolio")
     monthly = parse_money(monthly, name="Monthly contribution")
     rate = parse_rate(annual_rate, Decimal("0.05"))
     years = int(years)
+    band = parse_tax_band(tax_band)
+    applied_cgt = hmrc_cgt_rate(band, tax_year=tax_year)
+    applied_dividend = hmrc_dividend_rate(band, tax_year=tax_year)
     annual_contribution = monthly * TWELVE
     isa_slice = annual_contribution if annual_contribution < ISA_ALLOWANCE else ISA_ALLOWANCE
     gia_slice = annual_contribution - isa_slice
@@ -210,9 +225,10 @@ def isa_vs_gia(*, start=0, monthly=0, annual_rate=Decimal("0.05"), years=DEFAULT
                 gia = _compound_month(gia, monthly_gia, month_rate)
                 held_gia = _compound_month(held_gia, ZERO, month_rate)
                 gia_only = _compound_month(gia_only, monthly, month_rate)
-            gia, tax, _gain = _tax_gia(gia_open, gia, gia_slice)
+            gia, tax, _gain = _tax_gia(gia_open, gia, gia_slice, cgt_rate=applied_cgt)
             isa_tax += tax
-            gia_only, tax_only, _gain_only = _tax_gia(gia_only_open, gia_only, annual_contribution)
+            gia_only, tax_only, _gain_only = _tax_gia(
+                gia_only_open, gia_only, annual_contribution, cgt_rate=applied_cgt)
             gia_tax += tax_only
             fill_total = held_isa + isa + gia
             gia_total = held_gia + gia_only
@@ -230,8 +246,13 @@ def isa_vs_gia(*, start=0, monthly=0, annual_rate=Decimal("0.05"), years=DEFAULT
         annual_rate=number(rate),
         years=years,
         isa_allowance=number(ISA_ALLOWANCE),
-        cgt_rate=number(CGT_RATE),
+        cgt_rate=number(applied_cgt),
         cgt_allowance=number(CGT_ALLOWANCE),
+        dividend_allowance=number(DIVIDEND_ALLOWANCE),
+        dividend_rate=number(applied_dividend),
+        tax_band=band,
+        tax_year=tax_year,
+        tax_schedule=serialise_schedule(tax_year),
         annual_contribution=number(annual_contribution),
         isa_contribution=number(isa_slice),
         gia_overflow=number(gia_slice),
@@ -242,18 +263,15 @@ def isa_vs_gia(*, start=0, monthly=0, annual_rate=Decimal("0.05"), years=DEFAULT
         gia_path_tax=number(gia_tax),
         tax_saved=number(gia_tax - isa_tax),
         yearly=yearly,
-        assumption=(
-            "ISA gains are tax-free. GIA gains are treated as realised each year and "
-            "taxed at 24% above the £3,000 allowance. Starting value compounds with no "
-            "extra CGT so the illustration isolates filling the £20,000 ISA allowance."
-        ),
+        assumption=tax_drag_assumption(band, tax_year=tax_year),
         currency="GBP",
         real_terms=True,
     )
 
 
 def project_bands(*, start=0, monthly=0, horizon=DEFAULT_HORIZON, target=DEFAULT_TARGET,
-                  conservative=None, base=None, optimistic=None):
+                  conservative=None, base=None, optimistic=None,
+                  tax_band=DEFAULT_TAX_BAND, tax_year=DEFAULT_TAX_YEAR):
     """Project Conservative / Base / Optimistic real-GBP bands."""
     start = parse_money(start, name="Starting portfolio")
     monthly = parse_money(monthly, name="Monthly contribution")
@@ -292,7 +310,8 @@ def project_bands(*, start=0, monthly=0, horizon=DEFAULT_HORIZON, target=DEFAULT
             optimistic=bands["optimistic"]["yearly"][index]["value"],
             contributions=bands["base"]["yearly"][index]["contributions"],
         ))
-    tax = isa_vs_gia(start=start, monthly=monthly, annual_rate=rates["base"], years=years)
+    tax = isa_vs_gia(start=start, monthly=monthly, annual_rate=rates["base"], years=years,
+                     tax_band=tax_band, tax_year=tax_year)
     return dict(
         start=number(start),
         monthly=number(monthly),
@@ -301,6 +320,8 @@ def project_bands(*, start=0, monthly=0, horizon=DEFAULT_HORIZON, target=DEFAULT
         bands=bands,
         yearly=yearly,
         tax_drag=tax,
+        tax_band=parse_tax_band(tax_band),
+        tax_year=tax_year,
         real_terms=True,
         currency="GBP",
         unit="today's GBP",
@@ -308,11 +329,13 @@ def project_bands(*, start=0, monthly=0, horizon=DEFAULT_HORIZON, target=DEFAULT
 
 
 def projection_summary(*, start=0, monthly=0, horizon=DEFAULT_HORIZON, target=DEFAULT_TARGET,
-                       conservative=None, base=None, optimistic=None, rate=None):
+                       conservative=None, base=None, optimistic=None, rate=None,
+                       tax_band=DEFAULT_TAX_BAND, tax_year=DEFAULT_TAX_YEAR):
     """Full projection payload, with legacy single-path fields for older clients."""
     payload = project_bands(
         start=start, monthly=monthly, horizon=horizon, target=target,
         conservative=conservative, base=base, optimistic=optimistic,
+        tax_band=tax_band, tax_year=tax_year,
     )
     selected_rate = parse_rate(rate, payload["bands"]["base"]["annual_rate"]) if rate not in (
         None, "") else Decimal(payload["bands"]["base"]["annual_rate"])

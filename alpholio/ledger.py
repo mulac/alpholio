@@ -507,6 +507,5 @@ def current_positions(db):
         unconverted=unconverted,
         unconverted_count=len(unconverted),
     )
-    from alpholio.concentration import concentration_metrics
-    payload["concentration"] = concentration_metrics(payload)
-    return payload
+    from alpholio.concentration import with_concentration
+    return with_concentration(payload)

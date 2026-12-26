@@ -535,7 +535,9 @@ def handler_for(status):
                         day = date.fromisoformat(as_of) if as_of else (
                             sample_as_of(db) if sample else None)
                         configured = () if sample else configured_accounts(status.settings)
-                        payload = planning_snapshot(db, configured, as_of=day, sample=sample)
+                        tax_band = (query.get("tax_band") or [None])[0]
+                        payload = planning_snapshot(
+                            db, configured, as_of=day, sample=sample, tax_band=tax_band)
                         if path == "/api/isa":
                             self._send(200, _json(dict(
                                 sample=sample, isa=payload["isa"], pace=payload["pace"],
@@ -752,6 +754,7 @@ def handler_for(status):
                 optimistic=body.get("optimistic") or (query.get("optimistic") or [None])[0],
                 rate=body.get("rate") or body.get("annual_rate")
                 or (query.get("rate") or query.get("annual_rate") or [None])[0],
+                tax_band=body.get("tax_band") or (query.get("tax_band") or [None])[0],
             )
             payload["sample"] = sample
             return payload

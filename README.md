@@ -154,7 +154,11 @@ date (or 2019-01-01) through today, refreshes official ONS CPIH and Bank of
 England Bank Rate into `/data/macro-cache.json`, and reports offline errors
 without crashing.
 `GET /api/positions` returns current holdings, cash, total value, concentration
-(top holding, top 3, cash weight) and currency exposure. Mutations check Origin and never write sample data.
+(top holding, top 3, cash weight), `economic_currency_exposure` (look-through
+asset currency) and `settlement_currency_exposure` (broker wallet currency).
+The historical `currency_exposure` key remains the settlement view. Unknown
+tickers fall back to the recorded currency with basis `recorded`. Mutations
+check Origin and never write sample data.
 Optional `provider` and `account` query parameters on `/api/backtest` and
 `/api/backtest/compare` replay one account; omit them for the combined portfolio.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
@@ -256,12 +260,18 @@ subscriptions from 6 April to 5 April against the £20,000 allowance, days left
 in the tax year, and trailing 3-, 6- and 12-month contribution pace. The
 Planning tab includes a real-GBP goal simulator: starting value, monthly
 contribution, a 5–30 year horizon, Conservative 3% / Base 5% / Optimistic 7%
-real-return bands, years to a £500k / £1M / £3.5M target, and an ISA
-(£20,000 tax-free) versus GIA (24% CGT above the £3,000 allowance)
-illustration. `GET /api/projection` defaults to the live portfolio and recent
-contribution pace. Calendar-year nominal and CPIH-real returns, max drawdown
+real-return bands, years to a £500k / £1M / £3.5M target, a UK Tax Band
+selector (Basic / Higher / Additional, default Higher) and an ISA
+(£20,000 tax-free) versus GIA illustration that taxes realised gains at the
+selected 2026/27 CGT rate (18% basic / 24% higher and additional) above the
+£3,000 allowance. `GET /api/projection` defaults to the live portfolio and
+recent contribution pace. `/api/export/tax-summary` includes verified HMRC
+schedules for 2024/25, 2025/26 and 2026/27 so past years keep the rates that
+applied then. Calendar-year nominal and CPIH-real returns, max drawdown
 and recovery days sit in a collapsed **Year-by-year & drawdowns** panel under
-the strategy table so Overview stays quiet. If the ledger has no funding
+the strategy table so Overview stays quiet. Partial years are labelled, for
+example `2020 (from Aug)` when history starts after 15 January, and the
+current incomplete year is marked `YTD`. If the ledger has no funding
 yet, **Preview with sample portfolio** loads 24 months of invented ISA,
 Invest, IBKR and Monzo history in memory. A **Sample data** banner stays
 visible until you exit preview. **Sync all** refreshes every configured

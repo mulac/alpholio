@@ -308,6 +308,7 @@ class DashboardMarkupTests(unittest.TestCase):
                       "Last 365 Calendar Days", "Account Information",
                       "Net Asset Value (NAV) in Base", "inputmode='numeric'",
                       "Compare Strategies", "Import CSV", "Year-by-year",
-                      "Real-GBP goal simulator", "Currency exposure"):
+                      "Real-GBP goal simulator", "Economic Currency Exposure",
+                      "UK Tax Band"):
             self.assertIn(token, PAGE)
         self.assertNotIn(FLEX_TOKEN, PAGE)

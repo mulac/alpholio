@@ -8,9 +8,9 @@ from zoneinfo import ZoneInfo
 from alpholio.database import number
 from alpholio.ledger import cash_flows, funding_breakdown, is_isa_account, overview
 from alpholio.projection import projection_summary, single_path
+from alpholio.uk_tax import DEFAULT_TAX_BAND, ISA_ALLOWANCE
 
 LONDON = ZoneInfo("Europe/London")
-ISA_ALLOWANCE = Decimal("20000")
 ZERO = Decimal(0)
 BROKERS = frozenset({"trading212", "ibkr"})
 
@@ -163,7 +163,8 @@ def project_wealth(*, start=0, monthly=0, annual_rate=Decimal("0.06"), target=No
                        target=target, max_years=max_years)
 
 
-def planning_snapshot(db, configured=(), *, as_of=None, sample=False):
+def planning_snapshot(db, configured=(), *, as_of=None, sample=False,
+                      tax_band=DEFAULT_TAX_BAND):
     as_of = as_of or london_today()
     wealth = portfolio_value(db, configured)
     pace = contribution_pace(db, as_of=as_of)
@@ -171,7 +172,7 @@ def planning_snapshot(db, configured=(), *, as_of=None, sample=False):
     default_monthly = pace["avg_12m"] if Decimal(pace["avg_12m"]) > 0 else pace["avg_3m"]
     projection = projection_summary(
         start=wealth["value"], monthly=default_monthly or 0,
-        horizon=20, target="1000000",
+        horizon=20, target="1000000", tax_band=tax_band or DEFAULT_TAX_BAND,
     )
     return dict(
         sample=sample,

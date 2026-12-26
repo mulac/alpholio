@@ -125,6 +125,9 @@ class TaxExportHttpTests(unittest.TestCase):
         self.assertTrue(payload["sample"])
         self.assertEqual(payload["allowance"], "20000")
         self.assertTrue(payload["years"])
+        self.assertIn("tax_schedules", payload)
+        self.assertEqual(payload["tax_schedules"]["2026/27"]["cgt_rates"]["higher"], "0.24")
+        self.assertEqual(payload["tax_schedules"]["2025/26"]["dividend_rates"]["basic"], "0.0875")
         status, raw, headers = self.request("/api/export/ledger.csv?sample=1")
         self.assertEqual(status, 200)
         self.assertIn("attachment; filename=\"alpholio-ledger.csv\"",
