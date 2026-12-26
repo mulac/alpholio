@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 from alpholio.database import number
-from alpholio.ledger import cash_flows, funding_breakdown, overview
+from alpholio.ledger import cash_flows, funding_breakdown, is_isa_account, overview
 
 LONDON = ZoneInfo("Europe/London")
 ISA_ALLOWANCE = Decimal("20000")
@@ -54,9 +54,9 @@ def is_isa_inflow(flow):
     provider = flow.get("provider")
     label = (flow.get("label") or "").lower()
     text = f"{label} {flow.get('description') or ''} {flow.get('category') or ''}".lower()
-    if provider == "trading212" and (label == "isa" or "isa" in text):
+    if is_isa_account(provider, label):
         return True
-    if provider in {"trading212", "ibkr"} and label == "isa":
+    if provider == "trading212" and "isa" in text:
         return True
     return False
 

@@ -7,7 +7,7 @@ from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
-from alpholio.planning import planning_snapshot, sample_as_of
+from alpholio.planning import london_today, planning_snapshot, sample_as_of
 from alpholio.sample import build_sample_db
 from alpholio.sync import prepare_storage
 
@@ -54,6 +54,8 @@ TOOLS = (
                 rebalance=dict(type="string"),
                 cost_bps=dict(type="integer"),
                 sample=dict(type="boolean"),
+                provider=dict(type="string"),
+                account=dict(type="string"),
             ),
             additionalProperties=False,
         ),
@@ -89,6 +91,9 @@ TOOLS = (
                 rebalance=dict(type="string"),
                 cost_bps=dict(type="integer"),
                 sample=dict(type="boolean"),
+                as_of=dict(type="string", description="ISO date for the comparison"),
+                provider=dict(type="string"),
+                account=dict(type="string"),
             ),
             additionalProperties=False,
         ),
@@ -183,11 +188,17 @@ def call_tool(settings, name, arguments, prices_loader):
             rebalance = arguments.get("rebalance") or "on_flow"
             cost_bps = int(arguments.get("cost_bps") or 0)
             symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-            prices = prices_loader(symbols)
+            loaded = prices_loader(symbols)
+            prices, source = loaded if isinstance(loaded, tuple) else (loaded, None)
             result = run(db, prices, weights=weights, benchmark=benchmark,
-                         rebalance=rebalance, cost_bps=cost_bps)
+                         rebalance=rebalance, cost_bps=cost_bps,
+                         provider=arguments.get("provider"),
+                         account=arguments.get("account"),
+                         price_source=source)
             payload = result.as_dict()
             payload["sample"] = sample
+            if source:
+                payload["price_source"] = source
             payload["summary"] = dict(
                 xirr=payload["strategy"]["metrics"]["xirr"],
                 twr=payload["strategy"]["metrics"]["twr"],
@@ -224,9 +235,24 @@ def call_tool(settings, name, arguments, prices_loader):
             for spec in parsed:
                 symbols.extend(spec["weights"])
             symbols.append("CASH")
-            prices = prices_loader(tuple(dict.fromkeys(symbols)))
-            payload = compare_strategies(db, prices, parsed, rebalance=rebalance, cost_bps=cost_bps)
+            loaded = prices_loader(tuple(dict.fromkeys(symbols)))
+            prices, source = loaded if isinstance(loaded, tuple) else (loaded, None)
+            as_of = arguments.get("as_of")
+            if as_of:
+                from datetime import date
+                day = date.fromisoformat(str(as_of))
+            elif sample:
+                day = sample_as_of(db)
+            else:
+                day = london_today()
+            payload = compare_strategies(
+                db, prices, parsed, rebalance=rebalance, cost_bps=cost_bps,
+                as_of=day, price_source=source,
+                provider=arguments.get("provider"), account=arguments.get("account"),
+            )
             payload["sample"] = sample
+            if source:
+                payload["price_source"] = source
             payload["summary"] = [
                 dict(name=book["name"], terminal_value=book["metrics"]["terminal_value"],
                      net_profit=book["metrics"]["net_profit"], xirr=book["metrics"]["xirr"],

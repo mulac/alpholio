@@ -45,10 +45,13 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        settings = with_saved_credentials(Settings())
+        settings = Settings()
         if args.account == "serve":
+            # Keep process-environment credentials distinct from /data/connections.json
+            # so saved values can be updated or cleared without a restart.
             serve(settings)
             return
+        settings = with_saved_credentials(settings)
         if args.account == "backtest":
             run_cli(settings, args)
             return

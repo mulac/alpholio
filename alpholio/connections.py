@@ -57,12 +57,27 @@ def _chmod_private(path):
     os.chmod(path, 0o600)
 
 
+def _ensure_private(path):
+    """Tighten group/other bits after a Kubernetes fsGroup remount when we own the file."""
+    info = path.stat()
+    if info.st_uid != os.getuid():
+        raise ConnectionError("Connections file permissions are too broad")
+    if info.st_mode & 0o077:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            raise ConnectionError("Connections file permissions are too broad") from None
+        info = path.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ConnectionError("Connections file permissions are too broad")
+    return info
+
+
 def load_saved(settings):
     path = connections_path(settings)
     if not path.is_file():
         return _empty()
-    if path.stat().st_mode & 0o077:
-        raise ConnectionError("Connections file permissions are too broad")
+    _ensure_private(path)
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
@@ -210,6 +225,8 @@ def save_provider(settings, provider, payload):
         text = value.strip()
         if not text:
             continue
+        if field == "ibkr_flex_query_id" and not text.isdigit():
+            raise ConnectionError("IBKR Flex Query ID must be numeric digits only")
         current[field] = text
         changed = True
     if not changed and not current:

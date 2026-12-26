@@ -385,12 +385,26 @@ DEFAULT_COMPARE = (
 )
 
 
-def ledger_flows(db, *, include_bank_spending=False, include_bank_transfers=False, base=BASE):
-    rows = cash_flows(db, base=base)
+def _normalise_filter(provider=None, account=None):
+    provider = (str(provider).strip().lower() if provider not in (None, "") else None)
+    account = (str(account).strip() if account not in (None, "") else None)
+    if provider in {"all", "combined"}:
+        provider = None
+    if account in {"all", "combined"}:
+        account = None
+    return provider, account
+
+
+def ledger_flows(db, *, include_bank_spending=False, include_bank_transfers=False, base=BASE,
+                 provider=None, account=None):
+    provider, account = _normalise_filter(provider, account)
+    rows = cash_flows(db, provider=provider, label=account, base=base)
     usable = [row for row in rows if not row.get("excluded")]
     selected = usable if include_bank_transfers or include_bank_spending else [
         row for row in usable if row["provider"] in BROKERS or row["provider"] == "manual"
-    ] or usable
+    ]
+    if not selected and not provider and not account:
+        selected = usable
     return rows, extract_flows(selected, include_bank_spending=include_bank_spending)
 
 
@@ -494,8 +508,9 @@ def _with_drawdown(series):
     return out
 
 
-def snapshot_portfolio_value(db, *, brokers_only=True):
+def snapshot_portfolio_value(db, *, brokers_only=True, provider=None, account=None):
     """Latest GBP snapshot totals. Broker accounts are the invested portfolio."""
+    provider, account = _normalise_filter(provider, account)
     rows = db.execute("""
         SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments
         FROM accounts a
@@ -508,8 +523,12 @@ def snapshot_portfolio_value(db, *, brokers_only=True):
     observed = None
     incomplete = False
     accounts = []
-    for provider, label, observed_at, currency, value, cash_value, investments in rows:
-        if brokers_only and provider not in BROKERS:
+    for row_provider, label, observed_at, currency, value, cash_value, investments in rows:
+        if provider and row_provider != provider:
+            continue
+        if account and label != account:
+            continue
+        if brokers_only and row_provider not in BROKERS:
             continue
         if currency and currency != "GBP":
             incomplete = True
@@ -520,15 +539,15 @@ def snapshot_portfolio_value(db, *, brokers_only=True):
         total += Decimal(value)
         cash += Decimal(cash_value or 0)
         observed = observed_at if observed is None or observed_at > observed else observed
-        accounts.append(dict(provider=provider, label=label, total=value, cash=cash_value,
+        accounts.append(dict(provider=row_provider, label=label, total=value, cash=cash_value,
                              investments=investments, observed_at=observed_at, currency=currency))
     return dict(value=total, cash=cash, observed_at=observed, incomplete=incomplete,
                 accounts=accounts)
 
 
-def actual_portfolio_book(db, flows, *, as_of=None):
+def actual_portfolio_book(db, flows, *, as_of=None, provider=None, account=None):
     """Actual money-weighted result from live snapshots and the same funding flows."""
-    snap = snapshot_portfolio_value(db)
+    snap = snapshot_portfolio_value(db, provider=provider, account=account)
     eligible = [item for item in flows if as_of is None or item["day"] <= as_of]
     investor = []
     contributed = ZERO
@@ -585,12 +604,15 @@ def _as_of_fields(requested, effective):
 
 def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost_bps=0,
                        as_of=None, include_bank_spending=False, include_bank_transfers=False,
-                       base=BASE, real=False, cpi=DEFAULT_CPI, price_source=None):
+                       base=BASE, real=False, cpi=DEFAULT_CPI, price_source=None,
+                       provider=None, account=None):
     """Replay the same cash-flow ledger against 2–4 named allocations."""
     specs = parse_strategy_list(strategies)
+    provider, account = _normalise_filter(provider, account)
     rows, flows = ledger_flows(
         db, include_bank_spending=include_bank_spending,
         include_bank_transfers=include_bank_transfers, base=base,
+        provider=provider, account=account,
     )
     needed = set()
     prepared = []
@@ -647,7 +669,7 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
     warnings.extend((first_sim or {}).get("warnings") or [])
     if price_source == "fixture":
         warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
-    actual = actual_portfolio_book(db, flows, as_of=as_of)
+    actual = actual_portfolio_book(db, flows, as_of=as_of, provider=provider, account=account)
     payload = dict(
         as_of=effective,
         requested_as_of=requested_text,
@@ -655,6 +677,8 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
         currency=base,
         real=bool(real),
         cpi=number(parse_cpi(cpi)),
+        provider=provider,
+        account=account,
         strategies=books,
         actual_portfolio=actual,
         ranking=dict(best_xirr=best_xirr, lowest_max_drawdown=lowest_dd, best_real_xirr=best_real),
@@ -673,10 +697,12 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
 
 def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
         as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE,
-        real=False, cpi=DEFAULT_CPI, price_source=None):
+        real=False, cpi=DEFAULT_CPI, price_source=None, provider=None, account=None):
+    provider, account = _normalise_filter(provider, account)
     rows, flows = ledger_flows(
         db, include_bank_spending=include_bank_spending,
         include_bank_transfers=include_bank_transfers, base=base,
+        provider=provider, account=account,
     )
     strategy = Strategy(weights=weights, rebalance=rebalance, cost_bps=cost_bps)
     bench = Strategy(weights={benchmark: Decimal(1)}, rebalance=rebalance, cost_bps=cost_bps)
@@ -748,14 +774,14 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
     warnings.extend(left.get("warnings") or [])
     if price_source == "fixture":
         warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
-    actual = actual_portfolio_book(db, flows, as_of=as_of)
+    actual = actual_portfolio_book(db, flows, as_of=as_of, provider=provider, account=account)
     comparison = dict(
         comparison,
         actual_terminal=actual["metrics"]["terminal_value"],
         actual_xirr=actual["metrics"]["xirr"],
         actual_net_profit=actual["metrics"]["net_profit"],
     )
-    return BacktestResult(
+    result = BacktestResult(
         as_of=effective,
         currency=base, strategy=left, benchmark=right, comparison=comparison,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
@@ -768,3 +794,4 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         unapplied_flow_count=left.get("unapplied_flow_count") or 0,
         actual_portfolio=actual,
     )
+    return result

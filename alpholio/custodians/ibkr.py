@@ -45,29 +45,124 @@ def request(endpoint, token, query):
         conn.close()
 
 
-def failure(root):
-    code = root.findtext("ErrorCode", "")
+def _redact(text, token):
+    value = "" if text is None else str(text)
+    if token and token in value:
+        value = value.replace(token, "[redacted]")
+    return value
+
+
+def failure(root, token=None):
+    code = _redact(root.findtext("ErrorCode", "") or "", token).strip()
+    message = _redact(root.findtext("ErrorMessage", "") or "", token).strip()
+    parts = []
+    if code:
+        parts.append("ErrorCode " + code)
+    if message:
+        parts.append(message)
+    detail = ": ".join(parts) if parts else "Flex service rejected the report"
     if code in {"1012", "1015", "1016", "1017"}:
-        raise FlexError("Check Flex token, query ID and allowed IP")
-    raise FlexError("Flex service rejected the report")
+        detail += ". Check Flex token, query ID and allowed IP"
+    raise FlexError(detail)
 
 
-def download(token, query):
-    root = xml(request("SendRequest", token, query))
+def _flex_call(endpoint, token, query, transport=None):
+    if transport is None:
+        return request(endpoint, token, query)
+    return transport(token, query)
+
+
+def download(token, query, *, transport=None):
+    root = xml(_flex_call("SendRequest", token, query, transport))
     ref = root.findtext("ReferenceCode")
     if (root.tag not in {"FlexStatementResponse", "FlexWebServiceResponse"}
             or root.findtext("Status") != "Success" or not ref):
-        failure(root)
+        failure(root, token)
     # The URL in the response must never select the destination for credentials.
-    for delay in (2, 4, 8, 15, 20, 30, 30):
-        time.sleep(delay)
-        body = request("GetStatement", token, ref)
+    for delay in (0, 2, 4, 8, 15, 20, 30, 30):
+        if delay:
+            time.sleep(delay)
+        body = _flex_call("GetStatement", token, ref, transport)
         root = xml(body)
         if root.tag == "FlexQueryResponse":
             return body
         if root.findtext("ErrorCode") not in {"1019", "1018"}:
-            failure(root)
+            failure(root, token)
     raise FlexError("Flex report is still being generated")
+
+
+REQUIRED_FLEX_SECTIONS = (
+    ("AccountInformation", "Account Information"),
+    ("EquitySummaryInBase", "Net Asset Value (NAV) in Base"),
+    ("OpenPositions", "Open Positions"),
+    ("Trades", "Trades"),
+    ("CashTransactions", "Cash Transactions"),
+)
+
+
+def inspect_statement(body, *, account_id=None, timezone="Europe/London"):
+    """Check a generated Flex statement for the sections Alpholio needs to sync."""
+    missing = []
+    warnings = []
+    present = []
+    try:
+        root = xml(body)
+    except (FlexError, ET.ParseError):
+        return dict(ok=False, error="Invalid Flex XML", missing=["Activity Flex statement"],
+                    warnings=warnings, sections=present)
+    statements = root.findall("./FlexStatements/FlexStatement")
+    if root.tag != "FlexQueryResponse" or len(statements) != 1:
+        return dict(ok=False, error="Expected exactly one Activity Flex statement",
+                    missing=["Activity Flex statement"], warnings=warnings, sections=present)
+    statement = statements[0]
+    for tag, label in REQUIRED_FLEX_SECTIONS:
+        if statement.find(tag) is None:
+            missing.append(label)
+        else:
+            present.append(label)
+    info = statement.find("AccountInformation")
+    if info is not None and not (info.attrib.get("currency") or "").strip():
+        missing.append("Account Information base currency")
+        if "Account Information" in present:
+            present.remove("Account Information")
+    navs = statement.findall("./EquitySummaryInBase/EquitySummaryByReportDateInBase")
+    if statement.find("EquitySummaryInBase") is not None and not navs:
+        missing.append("Net Asset Value (NAV) in Base")
+        if "Net Asset Value (NAV) in Base" in present:
+            present.remove("Net Asset Value (NAV) in Base")
+    start = end = None
+    try:
+        start = date_of(statement.attrib["fromDate"])
+        end = date_of(statement.attrib["toDate"])
+    except (KeyError, ValueError):
+        warnings.append("Statement period dates are missing or invalid.")
+    if start and end:
+        span = (end - start).days
+        if span <= 1:
+            warnings.append(
+                "Flex Query period is only 1 day (LastBusinessDay). "
+                "Set Period to Last 365 Calendar Days so history can be imported."
+            )
+    if missing:
+        listed = ", ".join(missing)
+        return dict(ok=False, error="Flex Query is missing required sections: " + listed,
+                    missing=missing, warnings=warnings, sections=present,
+                    from_date=None if start is None else start.isoformat(),
+                    to_date=None if end is None else end.isoformat())
+    try:
+        parse(body, account_id=account_id, timezone=timezone)
+    except FlexError as exc:
+        return dict(ok=False, error=str(exc), missing=missing, warnings=warnings,
+                    sections=present,
+                    from_date=None if start is None else start.isoformat(),
+                    to_date=None if end is None else end.isoformat())
+    except (ValueError, KeyError, ArithmeticError, ET.ParseError):
+        return dict(ok=False, error="Invalid Flex data. Check query fields and date formats",
+                    missing=missing, warnings=warnings, sections=present,
+                    from_date=None if start is None else start.isoformat(),
+                    to_date=None if end is None else end.isoformat())
+    return dict(ok=True, error=None, missing=[], warnings=warnings, sections=present,
+                from_date=start.isoformat(), to_date=end.isoformat())
 
 
 def date_of(value):

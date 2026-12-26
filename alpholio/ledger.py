@@ -167,9 +167,14 @@ FUNDING_PROVIDERS = frozenset({"trading212", "ibkr", "manual"})
 ACCOUNT_BUCKETS = ("isa", "gia", "cash")
 
 
+def is_isa_account(provider, label):
+    """ISA is an account type. Label `isa` wins regardless of provider."""
+    return (label or "").strip().lower() == "isa"
+
+
 def account_bucket(provider, label):
     label = (label or "").lower()
-    if provider == "trading212" and label == "isa":
+    if is_isa_account(provider, label):
         return "isa"
     if provider == "monzo":
         return "cash"
@@ -252,10 +257,55 @@ def _freeze_savings(slot):
     )
 
 
+def _income_totals(flows):
+    interest = Decimal(0)
+    dividends = Decimal(0)
+    for flow in flows:
+        if flow.get("amount_base") is None or flow.get("excluded"):
+            continue
+        amount = Decimal(flow["amount_base"])
+        if flow.get("flow_type") == "interest":
+            interest += amount
+        elif flow.get("flow_type") == "dividend":
+            dividends += amount
+    return interest, dividends
+
+
+def income_feed_connected(flows):
+    return any(flow.get("provider") == "monzo" for flow in flows)
+
+
+def savings_rate_context(flows, rate):
+    connected = income_feed_connected(flows)
+    if connected:
+        return dict(
+            savings_rate=rate,
+            savings_rate_kind="savings",
+            savings_rate_label="Savings rate",
+            savings_rate_note=None,
+            income_feed_connected=True,
+        )
+    return dict(
+        savings_rate=rate,
+        savings_rate_kind="retention",
+        savings_rate_label="Retention rate (no income feed connected)",
+        savings_rate_note=(
+            "No bank or income feed is connected, so this figure is the share of "
+            "broker funding that stayed invested, not a household savings rate."
+        ),
+        income_feed_connected=False,
+    )
+
+
 def monthly_savings(flows):
-    """Per-month inflows, outflows, net savings and savings rate in GBP."""
+    """Per-month inflows, outflows, net savings and savings rate in GBP.
+
+    `net` includes dividends and interest. `net_contributions` matches overview
+    funding: deposits + transfers − withdrawals.
+    """
     buckets = {}
     totals = _empty_savings()
+    month_income = {}
     for flow in flows:
         if flow["amount_base"] is None:
             continue
@@ -268,11 +318,37 @@ def monthly_savings(flows):
         bucket = account_bucket(flow["provider"], flow["label"])
         _apply_savings(slot, flow["flow_type"], amount)
         _apply_savings(totals, flow["flow_type"], amount)
+        income = month_income.setdefault(month, dict(interest=Decimal(0), dividends=Decimal(0)))
+        if flow["flow_type"] == "interest":
+            income["interest"] += amount
+        elif flow["flow_type"] == "dividend":
+            income["dividends"] += amount
         if bucket in slot["accounts"]:
             _apply_savings(slot["accounts"][bucket], flow["flow_type"], amount)
             _apply_savings(totals["accounts"][bucket], flow["flow_type"], amount)
-    months = {period: _freeze_savings(slot) for period, slot in sorted(buckets.items())}
-    return dict(months=months, totals=_freeze_savings(totals), currency=BASE)
+    months = {}
+    for period, slot in sorted(buckets.items()):
+        frozen = _freeze_savings(slot)
+        income = month_income.get(period) or dict(interest=Decimal(0), dividends=Decimal(0))
+        frozen["interest"] = number(income["interest"])
+        frozen["dividends"] = number(income["dividends"])
+        frozen["net_contributions"] = funding_breakdown(
+            [flow for flow in flows
+             if flow.get("amount_base") is not None and not flow.get("excluded")
+             and datetime.fromisoformat(flow["occurred_at"]).astimezone(LONDON).strftime("%Y-%m")
+             == period]
+        )["net_contributions_gbp"]
+        months[period] = frozen
+    frozen_totals = _freeze_savings(totals)
+    interest, dividends = _income_totals(flows)
+    funding = funding_breakdown(flows)
+    frozen_totals["interest"] = number(interest)
+    frozen_totals["dividends"] = number(dividends)
+    frozen_totals["net_contributions"] = funding["net_contributions_gbp"]
+    frozen_totals.update(savings_rate_context(flows, frozen_totals["savings_rate"]))
+    return dict(months=months, totals=frozen_totals, currency=BASE,
+                note=("Net savings includes interest and dividends. "
+                      "Net contributions are deposits plus transfers minus withdrawals."))
 
 
 def overview(db, configured=()):
@@ -306,6 +382,8 @@ def overview(db, configured=()):
     )
     savings_rate = funding_stats["savings_rate"]
     net_contributions = Decimal(funding_stats["net_contributions_gbp"])
+    interest, dividends = _income_totals(counted)
+    rate_context = savings_rate_context(counted, savings_rate)
     return dict(
         base_currency=BASE,
         accounts=accounts,
@@ -327,18 +405,33 @@ def overview(db, configured=()):
             withdrawals_gbp=funding_stats["withdrawals_gbp"],
             net_contributions_gbp=funding_stats["net_contributions_gbp"],
             net_inflow=number(net_contributions),
-            savings_rate=savings_rate,
+            interest_gbp=number(interest),
+            dividends_gbp=number(dividends),
+            **rate_context,
         ),
         monthly_savings=monthly_savings(counted),
     )
 
 
+def _as_gbp(amount, currency):
+    if amount in (None, ""):
+        return None
+    if (currency or BASE) == BASE:
+        return Decimal(amount)
+    return None
+
+
 def current_positions(db):
-    """Latest holdings, cash and totals from account snapshots."""
+    """Latest holdings, cash and totals from account snapshots.
+
+    Native currency is preserved. GBP totals include only amounts already in GBP.
+    Unconverted foreign positions are listed separately and omitted from GBP sums.
+    """
     accounts = []
     holdings = []
     cash_total = Decimal(0)
     value_total = Decimal(0)
+    unconverted = []
     rows = _rows(db, """
         SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments, s.run
         FROM accounts a
@@ -348,37 +441,61 @@ def current_positions(db):
     """)
     for provider, label, observed_at, currency, total, cash, investments, run in rows:
         account = f"{provider}/{label}"
-        cash_d = Decimal(cash or 0)
-        total_d = Decimal(total or 0)
-        cash_total += cash_d
-        value_total += total_d
+        cash_gbp = _as_gbp(cash or 0, currency)
+        total_gbp = _as_gbp(total or 0, currency)
+        if cash_gbp is not None:
+            cash_total += cash_gbp
+        if total_gbp is not None:
+            value_total += total_gbp
+        elif total not in (None, ""):
+            unconverted.append(dict(
+                account=account, provider=provider, label=label, currency=currency,
+                total=total, cash=cash, kind="account",
+            ))
         accounts.append(dict(
             provider=provider, label=label, account=account, observed_at=observed_at,
             currency=currency, total=total, cash=cash, investments=investments,
+            total_gbp=None if total_gbp is None else number(total_gbp),
+            cash_gbp=None if cash_gbp is None else number(cash_gbp),
+            unconverted=total_gbp is None,
         ))
         for instrument, quantity, value, cost, pos_currency in _rows(db, """
             SELECT instrument, quantity, value, cost, currency FROM positions WHERE run=?
             ORDER BY instrument
         """, (run,)):
             qty = Decimal(quantity)
-            val = Decimal(value)
+            value_gbp = _as_gbp(value, pos_currency)
             avg = None
-            if cost not in (None, "") and qty:
-                avg = number(Decimal(cost) / qty)
-            holdings.append(dict(
+            cost_gbp = _as_gbp(cost, pos_currency) if cost not in (None, "") else None
+            if cost_gbp is not None and qty:
+                avg = number(cost_gbp / qty)
+            item = dict(
                 ticker=instrument,
                 quantity=quantity,
-                value_gbp=value if pos_currency == "GBP" else value,
+                value=value,
+                value_gbp=None if value_gbp is None else number(value_gbp),
                 average_cost_gbp=avg,
                 account=account,
                 provider=provider,
                 label=label,
                 currency=pos_currency,
                 weight_pct=None,
-            ))
+                unconverted=value_gbp is None,
+            )
+            holdings.append(item)
+            if value_gbp is None:
+                unconverted.append(dict(
+                    account=account, provider=provider, label=label, ticker=instrument,
+                    currency=pos_currency, value=value, kind="position",
+                ))
+    gbp_holdings = [item for item in holdings if item["value_gbp"] is not None]
+    holdings_total = sum((Decimal(item["value_gbp"]) for item in gbp_holdings), Decimal(0))
+    weight_base = value_total or holdings_total
     for item in holdings:
-        if value_total:
-            item["weight_pct"] = number(Decimal(item["value_gbp"]) / value_total * Decimal(100))
+        if item["value_gbp"] is None:
+            item["weight_pct"] = None
+        elif weight_base:
+            item["weight_pct"] = number(Decimal(item["value_gbp"]) / weight_base * Decimal(100))
         else:
             item["weight_pct"] = "0"
     return dict(
@@ -387,4 +504,6 @@ def current_positions(db):
         cash_gbp=number(cash_total),
         total_value_gbp=number(value_total),
         currency=BASE,
+        unconverted=unconverted,
+        unconverted_count=len(unconverted),
     )

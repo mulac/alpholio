@@ -1,7 +1,21 @@
+import re
 from decimal import Decimal
 
 from alpholio.custodians.base import Provider
 from alpholio.database import now, save
+
+ERROR_LIMIT = 240
+_TOKEN_QUERY = re.compile(r"([?&]t=)[^&\s]+", re.I)
+
+
+def sync_error_text(exc):
+    """Store a redacted class-and-message string. Never persist tokens."""
+    text = f"{type(exc).__name__}: {exc}".strip()
+    text = _TOKEN_QUERY.sub(r"\1[redacted]", text)
+    text = " ".join(text.split())
+    if len(text) > ERROR_LIMIT:
+        text = text[: ERROR_LIMIT - 1] + "…"
+    return text or type(exc).__name__
 
 
 def sync(db, provider: Provider):
@@ -20,7 +34,7 @@ def sync(db, provider: Provider):
     except Exception as exc:
         with db:
             db.execute("UPDATE sync_runs SET error_type=?,finished_at=? WHERE id=?",
-                       (type(exc).__name__, now(), run))
+                       (sync_error_text(exc), now(), run))
         raise
 
 
