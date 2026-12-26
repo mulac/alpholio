@@ -109,6 +109,10 @@ nav.tabs a.active{outline:2px solid var(--accent);background:var(--chip)}
 details.quiet{margin:.8rem 0 1rem;border:1px solid var(--line);background:var(--card);padding:.6rem .8rem}
 details.quiet summary{cursor:pointer;font-weight:600}
 .health-error{display:block;max-width:28rem;white-space:normal}
+.segmented{display:inline-flex;border:1px solid var(--line);background:var(--card);border-radius:999px;overflow:hidden}
+.segmented button{background:transparent;color:var(--ink);border:0;border-radius:0;min-height:2.5rem;padding:.4rem .9rem}
+.segmented button.active{background:var(--accent);color:var(--btnink)}
+.macro-strip{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;margin:.2rem 0 .8rem}
 @media (max-width: 640px){
   header,main{padding:.85rem}
   #sync-all-status{padding:0 .85rem}
@@ -151,6 +155,13 @@ details.quiet summary{cursor:pointer;font-weight:600}
 <main>
   <section class="page" id="page-overview" data-page="overview">
     <div class="page-head"><h2>Overview</h2><p class="muted">Portfolio value, contributions and how the actual book compares with a benchmark.</p></div>
+    <div class="hero">
+      <div class="segmented" id="terms-toggle" role="group" aria-label="Nominal or real purchasing power">
+        <button type="button" class="active" data-terms="nominal">Nominal</button>
+        <button type="button" data-terms="real">Real (CPIH-adjusted)</button>
+      </div>
+      <span class="muted" id="inflation-note">Official ONS CPIH. Later months hold the last published index.</span>
+    </div>
     <div class="hero" id="sample-cta">
       <button type="button" id="preview-sample">Preview with sample portfolio</button>
       <span class="muted">See charts and a backtest before any live history is imported.</span>
@@ -163,27 +174,34 @@ details.quiet summary{cursor:pointer;font-weight:600}
       <h3>Actual vs benchmark</h3>
       <div class="legend"><span><i class="swatch" style="background:var(--contrib);border-top:1px dashed var(--contrib);height:0"></i>Net contributions</span><span><i class="swatch" style="background:var(--accent)"></i>Actual / strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
       <div class="chart-wrap"><svg id="chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Contributions, strategy and benchmark"></svg><div class="tooltip" id="chart-tip"></div></div>
-      <div id="metrics" class="grid"></div>
-      <div id="compare"></div>
     </section>
     <section id="compare-strategies">
       <h3>Compare Strategies</h3>
-      <p class="muted">Same cash flows, four allocations. Open the editor to change weights.</p>
-      <div class="hero"><button type="button" id="run-compare">Compare strategies</button></div>
+      <p class="muted">Same cash flows against the default UK benchmarks. Open the editor to change weights.</p>
+      <div class="hero">
+        <button type="button" id="run-compare">Compare strategies</button>
+        <button type="button" class="secondary" id="more-benchmarks" aria-pressed="false">More benchmarks</button>
+      </div>
       <p class="status-line" id="compare-status"></p>
       <div id="compare-table"></div>
       <details class="quiet">
         <summary>Edit comparison weights and chart</summary>
         <div class="saved-presets" id="compare-presets"></div>
         <div class="strategy-grid" id="strategy-editors">
-          <label>100% VWRL <input data-strategy="0" data-name="100% VWRL" value="VWRL:1"></label>
-          <label>100% VUSA <input data-strategy="1" data-name="100% VUSA" value="VUSA:1"></label>
-          <label>60/40 VWRL/VUSA <input data-strategy="2" data-name="60/40 VWRL/VUSA" value="VWRL:0.6,VUSA:0.4"></label>
-          <label>80/20 Global/Cash <input data-strategy="3" data-name="80/20 Global/Cash" value="VWRL:0.8,CASH:0.2"></label>
+          <label>100% VWRP Global Acc <input data-strategy="0" data-name="100% VWRP Global Acc" value="VWRP:1"></label>
+          <label>100% VUAG S&amp;P 500 Acc <input data-strategy="1" data-name="100% VUAG S&amp;P 500 Acc" value="VUAG:1"></label>
+          <label>100% VWRL <input data-strategy="2" data-name="100% VWRL" value="VWRL:1"></label>
+          <label>60/40 Global/Gilts <input data-strategy="3" data-name="60/40 Global/Gilts" value="VWRP:0.6,IGLT:0.4"></label>
+          <label>BoE Cash <input data-strategy="4" data-name="BoE Cash" value="CASH:1"></label>
+        </div>
+        <div class="strategy-grid" id="optional-editors" hidden>
+          <label>100% VUSA <input data-optional="1" data-name="100% VUSA" value="VUSA:1"></label>
+          <label>80/20 Global/Cash <input data-optional="1" data-name="80/20 Global/Cash" value="VWRP:0.8,CASH:0.2"></label>
+          <label>Gold (SGLN) <input data-optional="1" data-name="Gold (SGLN)" value="SGLN:1"></label>
+          <label>Overnight Cash (CSH2) <input data-optional="1" data-name="Overnight Cash (CSH2)" value="CSH2:1"></label>
         </div>
         <div class="toolbar">
           <label class="check"><input type="checkbox" id="compare-real"> Real terms (inflation-adjusted)</label>
-          <label>CPI % <input id="compare-cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
           <label>Save first strategy as <input id="compare-preset-name" placeholder="US Tilt 70/30" maxlength="80"></label>
           <button type="button" class="secondary" id="save-compare-preset">Save preset</button>
         </div>
@@ -194,7 +212,8 @@ details.quiet summary{cursor:pointer;font-weight:600}
     <details class="quiet" id="backtest">
       <summary>Backtest scenario runner</summary>
       <div class="market-strip" id="market-strip">
-        <div><strong>Market data</strong> <span class="muted" id="market-status">Checking cached prices…</span></div>
+        <div><strong>Market data</strong> <span class="muted" id="market-status">Checking cached prices…</span>
+          <div class="muted" id="macro-status">Checking CPIH and Bank Rate…</div></div>
         <button type="button" class="secondary" id="refresh-prices">Refresh</button>
       </div>
       <div class="chips" id="preset-chips">
@@ -211,8 +230,7 @@ details.quiet summary{cursor:pointer;font-weight:600}
           <select name="rebalance" id="rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
         </label>
         <label>Cost bps <input name="cost_bps" id="cost-bps" type="number" value="0" min="0" max="9999"></label>
-        <label class="check"><input type="checkbox" id="real-terms"> Real terms (inflation-adjusted)</label>
-        <label>CPI % <input name="cpi" id="cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
+        <label class="check"><input type="checkbox" id="real-terms"> Real terms (CPIH-adjusted)</label>
         <button type="submit">Run backtest</button>
       </form>
       <div class="toolbar">
@@ -221,6 +239,8 @@ details.quiet summary{cursor:pointer;font-weight:600}
         <a class="export-link" id="export-json" href="/api/export/backtest.json">Export JSON</a>
       </div>
       <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
+      <div id="metrics" class="grid"></div>
+      <div id="compare"></div>
       <h3>Underwater drawdown</h3>
       <div class="legend"><span><i class="swatch" style="background:var(--accent)"></i>Strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
       <div class="chart-wrap"><svg id="drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Drawdown from peak"></svg><div class="tooltip" id="drawdown-tip"></div></div>
@@ -279,6 +299,10 @@ details.quiet summary{cursor:pointer;font-weight:600}
   </section>
   <section class="page" id="page-planning" data-page="planning" hidden>
     <div class="page-head"><h2>Planning</h2><p class="muted">ISA allowance, contribution pace and monthly savings.</p></div>
+    <div class="market-strip" id="planning-macro-strip">
+      <div><strong>UK macro data</strong> <span class="muted" id="planning-macro-status">Checking CPIH and Bank Rate…</span></div>
+      <button type="button" class="secondary" id="refresh-macro">Refresh macro</button>
+    </div>
     <section id="isa"><h3>UK ISA allowance</h3>
       <p class="muted">Subscriptions into ISA accounts count toward the £20,000 tax-year allowance (6 April to 5 April).</p>
       <div id="isa-cards" class="grid"></div>
@@ -363,6 +387,10 @@ const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\.\d+/, "").r
 let sampleMode = false;
 let pendingCsv = null;
 let lastBacktestQuery = "";
+let realTerms = false;
+let moreBenchmarks = false;
+let lastOverview = null;
+let lastBacktest = null;
 let accountFilter = {provider:"", account:""};
 let ledgerRows = [];
 let ledgerPage = 0;
@@ -511,7 +539,7 @@ function bindChart(svg, tip, points, paint){
 }
 function lineChart(svg, tip, series){
   if(!series.length){ svg.innerHTML=""; return; }
-  const real = document.getElementById("real-terms") && document.getElementById("real-terms").checked;
+  const real = realTerms || (document.getElementById("real-terms") && document.getElementById("real-terms").checked);
   const contrib = series.map(p=>Number((real?p.real_contributions:p.contributions)||0));
   const nav = series.map(p=>Number((real?p.real_nav:p.nav)||0));
   const bench = series.map(p=>Number((real?(p.real_benchmark_nav||p.real_nav):(p.benchmark_nav||p.nav))||0));
@@ -634,6 +662,7 @@ async function load(){
   const portfolio = selectedAccounts.reduce((sum,a)=>sum+Number(a.currency==="GBP"||!a.currency? (a.total_gbp||a.total||0):0),0);
   const contributed = Number((planning.pace||{}).net_contributions_gbp||savings.net_contributions_gbp||0);
   const gain = portfolio - contributed;
+  lastOverview = {portfolio, contributed, gain, accounts: selectedAccounts.length, hasFunding: !!overview.has_funding};
   document.getElementById("cards").innerHTML = [
     ["Total portfolio value", gbp(portfolio)],
     ["Net contributions", gbp(contributed)],
@@ -690,9 +719,8 @@ async function runBacktest(ev){
   if(sampleMode) q.set("sample","1");
   if(accountFilter.provider) q.set("provider", accountFilter.provider);
   if(accountFilter.account) q.set("account", accountFilter.account);
-  const realOn = document.getElementById("real-terms").checked;
+  const realOn = realTerms || document.getElementById("real-terms").checked;
   q.set("real", realOn ? "1" : "0");
-  q.set("cpi", String((Number(document.getElementById("cpi").value)||2.5)/100));
   lastBacktestQuery = q.toString();
   document.getElementById("export-json").href = withSample("/api/export/backtest.json?"+lastBacktestQuery);
   const status = document.getElementById("backtest-status");
@@ -701,37 +729,43 @@ async function runBacktest(ev){
   const body = await res.json();
   if(!res.ok){status.innerHTML = "<span class=err>"+(body.error||"Backtest failed")+"</span>";return;}
   showAsOfWarning(body);
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" using "+body.currency+" prices · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+(realOn?" · real terms at "+(Number(body.cpi||0)*100).toFixed(1)+"% CPI":"");
+  lastBacktest = body;
+  const inflationNote = document.getElementById("inflation-note");
+  if(inflationNote){
+    inflationNote.textContent = body.inflation_as_of
+      ? ("Official ONS CPIH as of "+body.inflation_as_of+". Later months hold that index flat.")
+      : "Official ONS CPIH. Later months hold the last published index.";
+  }
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" using "+body.currency+" prices · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+(realOn?" · real terms"+(body.inflation_as_of?" · CPIH as of "+body.inflation_as_of:""):"");
   const m = body.strategy.metrics;
   document.getElementById("metrics").innerHTML = [
     ["Terminal value", gbp(realOn?m.real_terminal_value:m.terminal_value)],
-    ["Net contributions", gbp(m.net_contributions)],
-    ["XIRR", pct(m.xirr)], ["Real XIRR", pct(m.real_xirr)], ["TWR", pct(m.twr)],
+    ["Net contributions", gbp(realOn?(m.real_net_contributions||m.net_contributions):m.net_contributions)],
+    ["XIRR", pct(realOn?m.real_xirr:m.xirr)], ["TWR", pct(m.twr)],
     ["Max drawdown", pct(m.max_drawdown)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   const actualMetrics = (body.actual_portfolio||{}).metrics || {};
   const strategyMetrics = (body.strategy||{}).metrics || {};
   const cardsHost = document.getElementById("cards");
   if(cardsHost){
-    const portfolioText = (cardsHost.querySelectorAll("strong")[0]||{}).textContent;
-    const portfolio = Number(String(portfolioText||"").replace(/[^0-9.-]/g,"")) || Number(actualMetrics.terminal_value||0);
-    const contributed = Number(strategyMetrics.net_contributions||0);
-    const gain = portfolio - contributed;
-    const xirr = actualMetrics.xirr!=null ? actualMetrics.xirr : strategyMetrics.xirr;
-    const accountCount = (cardsHost.querySelectorAll("strong")[3]||{}).textContent || "—";
+    const portfolio = Number(actualMetrics.terminal_value||0) || Number((lastOverview&&lastOverview.portfolio)||0);
+    const contributed = Number(realOn?(actualMetrics.real_net_contributions||strategyMetrics.real_net_contributions||strategyMetrics.net_contributions):(actualMetrics.net_contributions||strategyMetrics.net_contributions||0));
+    const gain = realOn ? Number(actualMetrics.real_profit!=null?actualMetrics.real_profit:(Number(actualMetrics.real_terminal_value||portfolio)-contributed)) : (portfolio - Number(actualMetrics.net_contributions||strategyMetrics.net_contributions||0));
+    const xirr = realOn ? (actualMetrics.real_xirr!=null?actualMetrics.real_xirr:strategyMetrics.real_xirr) : (actualMetrics.xirr!=null ? actualMetrics.xirr : strategyMetrics.xirr);
+    const accountCount = (lastOverview && lastOverview.accounts) ? lastOverview.accounts : ((cardsHost.querySelectorAll("strong")[3]||{}).textContent || "—");
     cardsHost.innerHTML = [
-      ["Total portfolio value", gbp(portfolio)],
-      ["Net contributions", gbp(contributed)],
-      ["Total gain", gbp(gain)],
+      [realOn?"Portfolio value today":"Total portfolio value", gbp(realOn?(actualMetrics.real_terminal_value||portfolio):portfolio)],
+      [realOn?"Contributions in today's GBP":"Net contributions", gbp(contributed)],
+      [realOn?"Real gain":"Total gain", gbp(gain)],
       ["Accounts", accountCount],
-      ["XIRR", pct(xirr)]
+      [realOn?"Real XIRR":"XIRR", pct(xirr)]
     ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   }
   document.getElementById("compare").innerHTML = table(
     ["Book","Terminal","XIRR","Real XIRR","TWR"],
     [["Strategy", gbp(realOn?body.comparison.strategy_real_terminal:body.comparison.strategy_terminal), pct(body.comparison.strategy_xirr), pct(body.comparison.strategy_real_xirr), pct(body.comparison.strategy_twr)],
      ["Benchmark", gbp(realOn?body.comparison.benchmark_real_terminal:body.comparison.benchmark_terminal), pct(body.comparison.benchmark_xirr), pct(body.comparison.benchmark_real_xirr), pct(body.comparison.benchmark_twr)],
-     ["Actual portfolio", gbp((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.terminal_value:body.comparison.actual_terminal), pct((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.xirr:body.comparison.actual_xirr), "—", "—"],
+     ["Actual portfolio", gbp(realOn?((body.actual_portfolio||{}).metrics||{}).real_terminal_value:((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.terminal_value:body.comparison.actual_terminal)), pct((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.xirr:body.comparison.actual_xirr), pct(((body.actual_portfolio||{}).metrics||{}).real_xirr), "—"],
      ["Difference", gbp(body.comparison.difference), "—", "—", "—"]]);
   lineChart(document.getElementById("chart"), document.getElementById("chart-tip"), body.series||[]);
   drawdownChart(document.getElementById("drawdown-chart"), document.getElementById("drawdown-tip"), body.series||[]);
@@ -848,7 +882,7 @@ function compareColors(){
 }
 function compareChart(svg, tip, overlay, names){
   if(!overlay.length){ svg.innerHTML=""; return; }
-  const real = document.getElementById("compare-real") && document.getElementById("compare-real").checked;
+  const real = realTerms || (document.getElementById("compare-real") && document.getElementById("compare-real").checked);
   const series = names.map(name=>overlay.map(p=>Number(((real?p.real_values:p.values)||{})[name]||0)));
   const flat = series.flat();
   const min = Math.min(...flat,0), max = Math.max(...flat,1);
@@ -918,11 +952,16 @@ async function runCompare(){
   const strategies = [...document.querySelectorAll("#strategy-editors input")].map(input=>({
     name: input.getAttribute("data-name"), weights: input.value
   }));
+  if(moreBenchmarks){
+    [...document.querySelectorAll("#optional-editors input")].forEach(input=>{
+      strategies.push({name: input.getAttribute("data-name"), weights: input.value});
+    });
+  }
   status.className = "status-line muted"; status.textContent = "Comparing…";
-  const realOn = document.getElementById("compare-real").checked;
+  const realOn = realTerms || document.getElementById("compare-real").checked;
   const res = await fetch(withSample("/api/backtest/compare"), {
     method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, cpi: String((Number(document.getElementById("compare-cpi").value)||2.5)/100), provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
+    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
   });
   const body = await res.json();
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
@@ -940,7 +979,7 @@ async function runCompare(){
     if(s.name===best) marks.push("best XIRR");
     if(s.name===low) marks.push("lowest drawdown");
     if(s.name==="Actual portfolio") marks.push("live snapshot");
-    return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(realOn?m.real_terminal_value:m.terminal_value), gbp(m.net_profit), pct(m.xirr), pct(m.real_xirr), pct(m.twr), pct(m.max_drawdown)];
+    return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(realOn?m.real_terminal_value:m.terminal_value), gbp(realOn?(m.real_profit||m.real_net_profit||m.net_profit):m.net_profit), pct(m.xirr), pct(m.real_xirr), pct(m.twr), pct(m.max_drawdown)];
   });
   document.getElementById("compare-table").innerHTML = table(
     ["Strategy","Final value","Net profit","XIRR","Real XIRR","TWR","Max drawdown"], rows, true) + cards(books.map(s=>{
@@ -949,7 +988,7 @@ async function runCompare(){
       if(s.name===best) marks.push("best XIRR");
       if(s.name===low) marks.push("lowest drawdown");
       if(s.name==="Actual portfolio") marks.push("live snapshot");
-      return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(realOn?m.real_terminal_value:m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>Real XIRR</span><span>"+pct(m.real_xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
+      return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(realOn?m.real_terminal_value:m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(realOn?(m.real_profit||m.net_profit):m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>Real XIRR</span><span>"+pct(m.real_xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
     }), "flow-card");
   [...document.querySelectorAll("#compare-table tbody tr")].forEach((tr,i)=>{
     const name = books[i] && books[i].name;
@@ -992,10 +1031,48 @@ document.getElementById("theme-toggle").onclick = ()=>{
   try{ localStorage.setItem("alpholio-theme", next); }catch(err){}
   applyTheme(next);
 };
-document.getElementById("real-terms").addEventListener("change", ()=>runBacktest());
-document.getElementById("cpi").addEventListener("change", ()=>{ if(document.getElementById("real-terms").checked) runBacktest(); });
-document.getElementById("compare-real").addEventListener("change", ()=>runCompare());
-document.getElementById("compare-cpi").addEventListener("change", ()=>{ if(document.getElementById("compare-real").checked) runCompare(); });
+function canBacktest(){
+  return sampleMode || !!(lastOverview && lastOverview.hasFunding);
+}
+function setRealTerms(on){
+  realTerms = !!on;
+  const realBox = document.getElementById("real-terms");
+  const compareBox = document.getElementById("compare-real");
+  if(realBox) realBox.checked = realTerms;
+  if(compareBox) compareBox.checked = realTerms;
+  [...document.querySelectorAll("#terms-toggle button")].forEach(button=>{
+    button.classList.toggle("active", (button.getAttribute("data-terms")==="real") === realTerms);
+  });
+}
+document.getElementById("terms-toggle").addEventListener("click", ev=>{
+  const button = ev.target.closest("button[data-terms]");
+  if(!button) return;
+  setRealTerms(button.getAttribute("data-terms")==="real");
+  if(!canBacktest()) return;
+  runBacktest();
+  runCompare();
+});
+document.getElementById("more-benchmarks").onclick = ()=>{
+  moreBenchmarks = !moreBenchmarks;
+  const button = document.getElementById("more-benchmarks");
+  button.setAttribute("aria-pressed", moreBenchmarks ? "true" : "false");
+  button.textContent = moreBenchmarks ? "Fewer benchmarks" : "More benchmarks";
+  const optional = document.getElementById("optional-editors");
+  if(optional) optional.hidden = !moreBenchmarks;
+  if(canBacktest()) runCompare();
+};
+document.getElementById("real-terms").addEventListener("change", ()=>{
+  setRealTerms(document.getElementById("real-terms").checked);
+  if(!canBacktest()) return;
+  runBacktest();
+  runCompare();
+});
+document.getElementById("compare-real").addEventListener("change", ()=>{
+  setRealTerms(document.getElementById("compare-real").checked);
+  if(!canBacktest()) return;
+  runBacktest();
+  runCompare();
+});
 document.getElementById("save-preset").onclick = ()=>savePreset(
   document.getElementById("preset-name").value,
   document.getElementById("weights").value,
@@ -1185,8 +1262,17 @@ function fillMonzoAccounts(result){
 async function loadConnections(){
   renderConnections(await api("/api/connections"));
 }
+function macroLine(macro){
+  if(!macro) return "Macro data unavailable";
+  const cpih = macro.cpih_index ? ("CPIH "+macro.cpih_index+" as of "+(macro.inflation_as_of||"—")) : ("CPIH as of "+(macro.inflation_as_of||"—"));
+  const rate = macro.bank_rate_pct!=null ? ("Bank Rate "+Number(macro.bank_rate_pct).toFixed(2)+"% as of "+(macro.bank_rate_as_of||"—")) : "Bank Rate unavailable";
+  const source = macro.source || "fallback";
+  return cpih+" · "+rate+" · "+source+(macro.fallback?" · bundled official fallback":"");
+}
 async function loadMarketStatus(){
   const el = document.getElementById("market-status");
+  const macroEl = document.getElementById("macro-status");
+  const planningEl = document.getElementById("planning-macro-status");
   if(!el) return;
   try{
     const data = await api(withSample("/api/prices/status"));
@@ -1194,6 +1280,9 @@ async function loadMarketStatus(){
       .map(t=>t.ticker+" "+(t.first_date||"?")+"→"+(t.last_date||"?")+" · "+t.row_count+" rows").join(" · ");
     const source = data.price_source || data.source || "fixture";
     el.textContent = source+(source==="fixture"?" · last-resort fixture":"")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
+    const line = macroLine(data.macro);
+    if(macroEl) macroEl.textContent = line;
+    if(planningEl) planningEl.textContent = line;
   }catch(err){ el.textContent = err.message; }
 }
 document.getElementById("refresh-prices").onclick = async ()=>{
@@ -1204,6 +1293,14 @@ document.getElementById("refresh-prices").onclick = async ()=>{
     if(!data.ok){ el.textContent = data.error || "Could not refresh market data"; return; }
     await loadMarketStatus();
   }catch(err){ el.textContent = err.message; }
+};
+document.getElementById("refresh-macro").onclick = async ()=>{
+  const el = document.getElementById("planning-macro-status");
+  if(el) el.textContent = "Refreshing official CPIH and Bank Rate…";
+  try{
+    await api("/api/prices/refresh",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    await loadMarketStatus();
+  }catch(err){ if(el) el.textContent = err.message; }
 };
 document.getElementById("add-cashflow-toggle").onclick = ()=>{
   document.getElementById("cashflow-drawer").classList.toggle("on");

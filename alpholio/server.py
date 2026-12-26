@@ -44,6 +44,7 @@ from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
+from alpholio.macro import default_cache_path, load_macro, macro_status, refresh_macro
 from alpholio.manual import ManualError, add_cashflow, delete_cashflow, patch_cashflow
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
 from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
@@ -127,6 +128,8 @@ def _cpi(query, body=None):
     raw = body.get("cpi")
     if raw is None:
         raw = (query.get("cpi") or [None])[0]
+    if raw in (None, "", "cpih", "CPIH"):
+        return None
     return parse_cpi(raw)
 
 
@@ -141,6 +144,10 @@ def _cache_path(settings):
     if settings.price_cache:
         return settings.price_cache
     return settings.db.parent / "price-cache.json"
+
+
+def _macro_cache_path(settings):
+    return default_cache_path(settings.db)
 
 
 def _prices(settings, symbols, live=False, db=None):
@@ -371,6 +378,12 @@ def handler_for(status):
                             db=None if sample else db,
                         )
                         payload["sample"] = sample
+                        payload["macro"] = macro_status(cache_path=_macro_cache_path(status.settings))
+                        self._send(200, _json(payload), "application/json")
+                        return
+                    if path == "/api/macro/status":
+                        payload = macro_status(cache_path=_macro_cache_path(status.settings))
+                        payload["sample"] = sample
                         self._send(200, _json(payload), "application/json")
                         return
                     if path == "/api/positions":
@@ -394,7 +407,8 @@ def handler_for(status):
                                      rebalance=rebalance, cost_bps=cost_bps,
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
-                                     price_source=source, provider=provider, account=account)
+                                     price_source=source, provider=provider, account=account,
+                                     macro=load_macro(cache_path=_macro_cache_path(status.settings)))
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
@@ -431,7 +445,8 @@ def handler_for(status):
                                      rebalance=rebalance, cost_bps=cost_bps,
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
-                                     price_source=source, provider=provider, account=account)
+                                     price_source=source, provider=provider, account=account,
+                                     macro=load_macro(cache_path=_macro_cache_path(status.settings)))
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
@@ -592,6 +607,7 @@ def handler_for(status):
                 as_of=requested,
                 real=_real(query, body), cpi=_cpi(query, body),
                 price_source=source, provider=provider, account=account,
+                macro=load_macro(cache_path=_macro_cache_path(status.settings)),
             )
             payload["sample"] = sample
             payload["price_source"] = source
@@ -902,6 +918,7 @@ def handler_for(status):
                         symbols = tuple(str(item).strip().upper() for item in extra)
                     symbols = tuple(dict.fromkeys([*(symbols or ()), "VWRL", "VUSA", "CASH"]))
                 result = refresh_prices(symbols=symbols, cache_path=cache, db=db)
+                result["macro"] = refresh_macro(cache_path=_macro_cache_path(status.settings))
             finally:
                 db.close()
             code = 200 if result.get("ok") or result.get("error") else 200

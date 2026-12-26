@@ -41,6 +41,111 @@ FIXTURE = {
             "2026-01-02": "94.2",
         },
     },
+    "VWRP": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "90", "2024-02-01": "91.8", "2024-03-01": "90.9",
+            "2024-04-02": "94.5", "2024-05-01": "97.2", "2024-06-03": "96.3",
+            "2024-07-01": "99.9", "2024-08-01": "102.6", "2024-09-02": "100.8",
+            "2024-10-01": "104.4", "2024-11-01": "106.2", "2024-12-02": "108.9",
+            "2025-01-02": "110.7", "2025-02-03": "112.5", "2025-03-03": "109.8",
+            "2025-04-01": "115.2", "2025-05-01": "117.9", "2025-06-02": "117",
+            "2025-07-01": "120.6", "2025-08-01": "123.3", "2025-09-01": "122.4",
+            "2025-10-01": "126", "2025-11-03": "127.8", "2025-12-01": "130.5",
+            "2026-01-02": "132.3",
+        },
+    },
+    "VUAG": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "68", "2024-02-01": "69.4", "2024-03-01": "68.7",
+            "2024-04-02": "71", "2024-05-01": "72.1", "2024-06-03": "71.8",
+            "2024-07-01": "73.8", "2024-08-01": "75.2", "2024-09-02": "73.9",
+            "2024-10-01": "76.3", "2024-11-01": "77.8", "2024-12-02": "79",
+            "2025-01-02": "79.8", "2025-02-03": "80.9", "2025-03-03": "79.2",
+            "2025-04-01": "82.3", "2025-05-01": "83.7", "2025-06-02": "82.9",
+            "2025-07-01": "85.1", "2025-08-01": "86.6", "2025-09-01": "85.7",
+            "2025-10-01": "88", "2025-11-03": "89.4", "2025-12-01": "90.6",
+            "2026-01-02": "91.8",
+        },
+    },
+    "IGLT": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "10.2", "2024-02-01": "10.1", "2024-03-01": "10.3",
+            "2024-04-02": "10.15", "2024-05-01": "10.25", "2024-06-03": "10.2",
+            "2024-07-01": "10.35", "2024-08-01": "10.4", "2024-09-02": "10.3",
+            "2024-10-01": "10.45", "2024-11-01": "10.5", "2024-12-02": "10.4",
+            "2025-01-02": "10.55", "2025-02-03": "10.6", "2025-03-03": "10.5",
+            "2025-04-01": "10.7", "2025-05-01": "10.65", "2025-06-02": "10.75",
+            "2025-07-01": "10.8", "2025-08-01": "10.7", "2025-09-01": "10.85",
+            "2025-10-01": "10.9", "2025-11-03": "10.8", "2025-12-01": "10.95",
+            "2026-01-02": "11",
+        },
+    },
+    "SGLN": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "40", "2024-02-01": "40.8", "2024-03-01": "41.2",
+            "2024-04-02": "42", "2024-05-01": "43.1", "2024-06-03": "42.6",
+            "2024-07-01": "44", "2024-08-01": "45.2", "2024-09-02": "44.8",
+            "2024-10-01": "46", "2024-11-01": "47.1", "2024-12-02": "46.5",
+            "2025-01-02": "48", "2025-02-03": "49.2", "2025-03-03": "48.6",
+            "2025-04-01": "50", "2025-05-01": "51.1", "2025-06-02": "50.4",
+            "2025-07-01": "52", "2025-08-01": "53.2", "2025-09-01": "52.7",
+            "2025-10-01": "54", "2025-11-03": "54.8", "2025-12-01": "55.1",
+            "2026-01-02": "55.19",
+        },
+    },
+    "CSH2": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "4.80", "2024-02-01": "4.82", "2024-03-01": "4.84",
+            "2024-04-02": "4.86", "2024-05-01": "4.88", "2024-06-03": "4.90",
+            "2024-07-01": "4.92", "2024-08-01": "4.94", "2024-09-02": "4.96",
+            "2024-10-01": "4.98", "2024-11-01": "5.00", "2024-12-02": "5.01",
+            "2025-01-02": "5.02", "2025-02-03": "5.03", "2025-03-03": "5.04",
+            "2025-04-01": "5.05", "2025-05-01": "5.06", "2025-06-02": "5.06",
+            "2025-07-01": "5.07", "2025-08-01": "5.07", "2025-09-01": "5.07",
+            "2025-10-01": "5.07", "2025-11-03": "5.07", "2025-12-01": "5.07",
+            "2026-01-02": "5.07",
+        },
+    },
+    "VHVG": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "80", "2024-02-01": "81.6", "2024-03-01": "80.8",
+            "2024-04-02": "84", "2024-05-01": "86.4", "2024-06-03": "85.6",
+            "2024-07-01": "88.8", "2024-08-01": "91.2", "2024-09-02": "89.6",
+            "2024-10-01": "92.8", "2024-11-01": "94.4", "2024-12-02": "96.8",
+            "2025-01-02": "98.4", "2025-02-03": "100", "2025-03-03": "97.6",
+            "2025-04-01": "102.4", "2025-05-01": "104.8", "2025-06-02": "104",
+            "2025-07-01": "107.2", "2025-08-01": "109.6", "2025-09-01": "108.8",
+            "2025-10-01": "112", "2025-11-03": "113.6", "2025-12-01": "116",
+            "2026-01-02": "117.6",
+        },
+    },
+    "VAGP": {
+        "currency": "GBP",
+        "kind": "total_return",
+        "closes": {
+            "2024-01-02": "20", "2024-02-01": "20.1", "2024-03-01": "20.2",
+            "2024-04-02": "20.15", "2024-05-01": "20.3", "2024-06-03": "20.25",
+            "2024-07-01": "20.4", "2024-08-01": "20.5", "2024-09-02": "20.45",
+            "2024-10-01": "20.6", "2024-11-01": "20.7", "2024-12-02": "20.65",
+            "2025-01-02": "20.8", "2025-02-03": "20.9", "2025-03-03": "20.85",
+            "2025-04-01": "21", "2025-05-01": "21.1", "2025-06-02": "21.05",
+            "2025-07-01": "21.2", "2025-08-01": "21.3", "2025-09-01": "21.25",
+            "2025-10-01": "21.4", "2025-11-03": "21.5", "2025-12-01": "21.6",
+            "2026-01-02": "21.7",
+        },
+    },
     "CASH": {
         "currency": "GBP",
         "kind": "cash",
@@ -74,14 +179,39 @@ def _series(symbol, currency, kind, closes):
     return dict(symbol=symbol, currency=currency, kind=kind, closes=parsed)
 
 
+CORE_SYMBOLS = ("VWRL", "VUSA", "VWRP", "VUAG", "IGLT", "SGLN", "CSH2")
+OPTIONAL_SYMBOLS = ("VHVG", "VAGP")
+CASH_SYMBOLS = ("CASH", "BOE_CASH")
+
+
+def _canonical_symbol(symbol):
+    raw = (symbol or "").strip().upper()
+    if raw.endswith(".L"):
+        raw = raw[:-2]
+    if raw == "BOE_CASH":
+        return "CASH"
+    return raw
+
+
 def load_fixture(symbols=None):
-    wanted = symbols or tuple(FIXTURE)
+    wanted = tuple(_canonical_symbol(symbol) for symbol in (symbols or tuple(FIXTURE)))
     missing = [symbol for symbol in wanted if symbol not in FIXTURE]
     if missing:
         raise PriceError("Unknown fixture symbol")
-    return {symbol: _series(symbol, FIXTURE[symbol]["currency"], FIXTURE[symbol]["kind"],
-                            FIXTURE[symbol]["closes"])
-            for symbol in wanted}
+    series = {}
+    days = None
+    for symbol in wanted:
+        if symbol == "CASH":
+            continue
+        series[symbol] = _series(symbol, FIXTURE[symbol]["currency"], FIXTURE[symbol]["kind"],
+                                 FIXTURE[symbol]["closes"])
+        days = sorted(series[symbol]["closes"]) if days is None else days
+    if "CASH" in wanted:
+        from alpholio.macro import cash_series, load_macro
+        calendar_days = days or [date.fromisoformat(day) for day in FIXTURE["CASH"]["closes"]]
+        series["CASH"] = cash_series(calendar_days, load_macro())
+        series["CASH"]["source"] = "fixture"
+    return {symbol: series[symbol] for symbol in wanted}
 
 
 def load_csv(path, *, currency=BASE):
@@ -124,7 +254,7 @@ def fetch_stooq(symbols, *, currency=BASE):
 
     series = {}
     for symbol in symbols:
-        if symbol == "CASH":
+        if symbol in CASH_SYMBOLS:
             continue
         ticker = symbol.lower() + (".uk" if currency == "GBP" and "." not in symbol else "")
         url = f"https://stooq.com/q/d/l/?s={ticker}&i=d"
@@ -139,9 +269,10 @@ def fetch_stooq(symbols, *, currency=BASE):
         item = _series(symbol, currency, "total_return", closes)
         item["source"] = "stooq"
         series[symbol] = item
-    if "CASH" in symbols:
+    if "CASH" in symbols or "BOE_CASH" in symbols:
         days = sorted({day for item in series.values() for day in item["closes"]})
-        series["CASH"] = _series("CASH", currency, "cash", {day: Decimal(1) for day in days})
+        from alpholio.macro import cash_series, load_macro
+        series["CASH"] = cash_series(days, load_macro())
         series["CASH"]["source"] = "stooq"
     return series
 
@@ -169,9 +300,17 @@ def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None):
 DISPLAY_TICKERS = {
     "VWRL": "VWRL.L",
     "VUSA": "VUSA.L",
-    "CASH": "CASH",
+    "VWRP": "VWRP.L",
+    "VUAG": "VUAG.L",
+    "IGLT": "IGLT.L",
+    "SGLN": "SGLN.L",
+    "CSH2": "CSH2.L",
+    "VHVG": "VHVG.L",
+    "VAGP": "VAGP.L",
+    "CASH": "BOE Bank Rate",
+    "BOE_CASH": "BOE Bank Rate",
 }
-BENCHMARK_TICKERS = ("VWRL.L", "VUSA.L", "VWRL", "VUSA", "CASH")
+BENCHMARK_TICKERS = tuple(f"{symbol}.L" for symbol in CORE_SYMBOLS) + CORE_SYMBOLS + ("CASH", "BOE_CASH")
 
 
 def cache_meta_path(cache_path):
@@ -207,7 +346,7 @@ def price_status(*, csv_path=None, cache_path=None, db=None):
             source = "csv"
         elif db is not None:
             from alpholio.market.cache import cache_coverage, sqlite_has_symbols
-            if sqlite_has_symbols(db, ("VWRL", "VUSA")):
+            if sqlite_has_symbols(db, ("VWRL", "VUSA", "VWRP")):
                 sqlite_rows, meta = cache_coverage(db)
                 source = "cache"
                 last_refresh = meta.get("last_refresh")
@@ -229,7 +368,7 @@ def price_status(*, csv_path=None, cache_path=None, db=None):
         sqlite_rows = []
     tickers = sqlite_rows or _coverage(series)
     present = {row["ticker"] for row in tickers} | {row["symbol"] for row in tickers}
-    for ticker in ("VWRL.L", "VUSA.L"):
+    for ticker in tuple(f"{symbol}.L" for symbol in CORE_SYMBOLS):
         if ticker not in present and ticker.split(".")[0] not in present:
             tickers.append(dict(ticker=ticker, symbol=ticker.split(".")[0], currency="GBP",
                                 kind=None, first_date=None, last_date=None, row_count=0))
@@ -274,7 +413,7 @@ def _refresh_start(db):
 
 def refresh_prices(*, symbols=None, cache_path=None, currency=BASE, db=None, getter=None):
     """Refresh cached quotes. Network and offline failures stay in the payload."""
-    wanted = tuple(symbols or ("VWRL", "VUSA", "CASH"))
+    wanted = tuple(_canonical_symbol(symbol) for symbol in (symbols or (*CORE_SYMBOLS, "CASH")))
     start = _refresh_start(db)
     from datetime import date as date_cls
     end = date_cls.today()
@@ -299,7 +438,7 @@ def refresh_prices(*, symbols=None, cache_path=None, currency=BASE, db=None, get
             days = sorted(item.get("closes") or {})
             quoted = item.get("quoted_currency") or item.get("currency") or currency
             per_ticker.append(dict(
-                ticker=DISPLAY_TICKERS.get(symbol, symbol if symbol == "CASH" else f"{symbol}.L"),
+                ticker=DISPLAY_TICKERS.get(symbol, symbol if symbol in CASH_SYMBOLS else f"{symbol}.L"),
                 symbol=symbol,
                 rows=len(days),
                 row_count=len(days),
@@ -347,6 +486,7 @@ def _refresh_error(exc):
 def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, currency=BASE,
                    db=None, getter=None):
     """Load prices and report the source actually used."""
+    symbols = tuple(_canonical_symbol(symbol) for symbol in symbols)
     source = "fixture"
     series = {}
     if csv_path:
@@ -359,6 +499,7 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
             source = "cache"
     if not series and cache_path and Path(cache_path).is_file():
         loaded = load_cache(cache_path)
+        loaded = {_canonical_symbol(symbol): item for symbol, item in loaded.items()}
         if all(symbol in loaded for symbol in symbols):
             series = loaded
             source = "cache"

@@ -94,6 +94,7 @@ TOOLS = (
                 as_of=dict(type="string", description="ISO date for the comparison"),
                 provider=dict(type="string"),
                 account=dict(type="string"),
+                real=dict(type="boolean", description="Include CPIH-adjusted real returns"),
             ),
             additionalProperties=False,
         ),
@@ -248,6 +249,7 @@ def call_tool(settings, name, arguments, prices_loader):
             payload = compare_strategies(
                 db, prices, parsed, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=day, price_source=source,
+                real=_truthy(arguments.get("real")),
                 provider=arguments.get("provider"), account=arguments.get("account"),
             )
             payload["sample"] = sample
@@ -256,7 +258,11 @@ def call_tool(settings, name, arguments, prices_loader):
             payload["summary"] = [
                 dict(name=book["name"], terminal_value=book["metrics"]["terminal_value"],
                      net_profit=book["metrics"]["net_profit"], xirr=book["metrics"]["xirr"],
-                     twr=book["metrics"]["twr"], max_drawdown=book["metrics"]["max_drawdown"])
+                     twr=book["metrics"]["twr"], max_drawdown=book["metrics"]["max_drawdown"],
+                     real_terminal_value=book["metrics"].get("real_terminal_value"),
+                     real_net_contributions=book["metrics"].get("real_net_contributions"),
+                     real_profit=book["metrics"].get("real_profit"),
+                     real_xirr=book["metrics"].get("real_xirr"))
                 for book in payload["strategies"]
             ]
             actual = payload.get("actual_portfolio") or {}
@@ -269,6 +275,10 @@ def call_tool(settings, name, arguments, prices_loader):
                     xirr=metrics.get("xirr"),
                     twr=metrics.get("twr"),
                     max_drawdown=metrics.get("max_drawdown"),
+                    real_terminal_value=metrics.get("real_terminal_value"),
+                    real_net_contributions=metrics.get("real_net_contributions"),
+                    real_profit=metrics.get("real_profit"),
+                    real_xirr=metrics.get("real_xirr"),
                 ))
             return payload
         raise ValueError("Unknown tool")

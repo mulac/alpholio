@@ -31,13 +31,14 @@ class CompareEngineTests(unittest.TestCase):
                   amount="500", currency="GBP"),
         ))
         sync(self.db, mock)
-        self.prices = load_fixture(("VWRL", "VUSA", "CASH"))
+        self.prices = load_fixture()
 
     def test_default_four_strategies_share_the_same_ledger(self):
         result = compare_strategies(self.db, self.prices, as_of=date(2026, 1, 2))
-        self.assertEqual(len(result["strategies"]), 4)
+        self.assertEqual(len(result["strategies"]), 5)
         names = [item["name"] for item in result["strategies"]]
-        self.assertEqual(names, ["100% VWRL", "100% VUSA", "60/40 VWRL/VUSA", "80/20 Global/Cash"])
+        self.assertEqual(names, ["100% VWRP Global Acc", "100% VUAG S&P 500 Acc",
+                                 "100% VWRL", "60/40 Global/Gilts", "BoE Cash"])
         contributions = {item["metrics"]["net_contributions"] for item in result["strategies"]}
         self.assertEqual(len(contributions), 1)
         for item in result["strategies"]:
@@ -66,13 +67,19 @@ class CompareEngineTests(unittest.TestCase):
                 {"name": "c", "weights": "CASH:1"},
                 {"name": "d", "weights": "VWRL:0.5,VUSA:0.5"},
                 {"name": "e", "weights": "VWRL:0.8,CASH:0.2"},
+                {"name": "f", "weights": "VWRP:1"},
+                {"name": "g", "weights": "VUAG:1"},
+                {"name": "h", "weights": "IGLT:1"},
+                {"name": "i", "weights": "SGLN:1"},
+                {"name": "j", "weights": "CSH2:1"},
+                {"name": "k", "weights": "VHVG:1"},
             ])
 
     def test_sample_compare_runs_offline(self):
         db = build_sample_db()
         self.addCleanup(db.close)
         result = compare_strategies(db, self.prices)
-        self.assertEqual(len(result["strategies"]), 4)
+        self.assertEqual(len(result["strategies"]), 5)
         self.assertTrue(all(item["series"] for item in result["strategies"]))
 
 
@@ -121,7 +128,7 @@ class CompareHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         body = json.loads(raw)
         self.assertTrue(body["sample"])
-        self.assertEqual(len(body["strategies"]), 4)
+        self.assertEqual(len(body["strategies"]), 5)
         self.assertTrue(body["overlay"])
         status, raw = self.request("POST", "/api/backtest/compare?sample=1", {
             "strategies": [

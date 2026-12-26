@@ -113,7 +113,7 @@ class McpHttpTests(unittest.TestCase):
             })
             self.assert_no_redirect(status, headers)
             compared = json.loads(raw)["result"]["structuredContent"]
-            self.assertEqual(len(compared["strategies"]), 4)
+            self.assertEqual(len(compared["strategies"]), 5)
             self.assertIn("best_xirr", compared["ranking"])
             self.assertTrue(compared["overlay"])
 

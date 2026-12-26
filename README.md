@@ -138,17 +138,19 @@ listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
 `/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
 `/api/planning`, `/api/projection`, `/api/presets`, `/api/prices/status`,
-`/api/export/cashflows.csv` and `/api/export/backtest.json` are read-only JSON
-or downloads. Pass `sample=1` to preview an in-memory sample ledger without
-writing to SQLite. `POST /api/import/csv/preview` parses a Trading 212, IBKR or
-Monzo CSV and reports new versus duplicate rows without writing.
+`/api/export/cashflows.csv`, `/api/export/backtest.json` and `/api/macro/status`
+are read-only JSON or downloads. Pass `sample=1` to preview an in-memory sample
+ledger without writing to SQLite. `POST /api/import/csv/preview` parses a Trading
+212, IBKR or Monzo CSV and reports new versus duplicate rows without writing.
 `POST /api/import/csv` commits the same file. `POST /api/presets` and
 `DELETE /api/presets/<id>` store named allocations on the ledger.
 `POST /api/cashflows` adds a manual cash flow. `PATCH /api/cashflows/<id>`
 toggles exclude or updates a note. `DELETE /api/cashflows/<id>` removes a
 manual row. `POST /api/cashflows/detect-transfers` persists internal-transfer
 pairs. `POST /api/prices/refresh` reloads cached quotes from the earliest cash-flow
-date (or 2019-01-01) through today and reports offline errors without crashing.
+date (or 2019-01-01) through today, refreshes official ONS CPIH and Bank of
+England Bank Rate into `/data/macro-cache.json`, and reports offline errors
+without crashing.
 `GET /api/positions` returns current holdings, cash and total value. Mutations check Origin and never write sample data.
 Optional `provider` and `account` query parameters on `/api/backtest` and
 `/api/backtest/compare` replay one account; omit them for the combined portfolio.
@@ -211,8 +213,11 @@ The default price source is a bundled deterministic fixture so the command and
 UI work offline. After `POST /api/prices/refresh`, daily closes are stored in
 SQLite on the ledger volume and reused as `price_source: cache`. Live refresh
 tries Yahoo Finance v8 first (`VWRL` → `VWRL.L` and the other London tickers),
-then Stooq. Fixture prices remain an explicit last resort and are badged in the
-API and UI. Point `--prices` or `PRICE_SERIES` at a CSV with
+then Stooq. Core London ETFs are `VWRL.L`, `VUSA.L`, `VWRP.L`, `VUAG.L`,
+`IGLT.L`, `SGLN.L` and `CSH2.L`; `VHVG.L` and `VAGP.L` are optional. Yahoo
+`GBp`/`GBX` quotes are divided by 100; pound quotes are left unchanged. `SGLN.L`
+and `CSH2.L` print in pence. Fixture prices remain an explicit last resort and
+are badged in the API and UI. Point `--prices` or `PRICE_SERIES` at a CSV with
 `date,symbol,currency,close` for real history. `--cache` / `PRICE_CACHE` reuse a
 JSON series. `--live` may fetch public quotes when online; tests never do.
 Bank spending is excluded unless `--include-bank-spending` is set. Broker
@@ -226,17 +231,24 @@ combined totals by default; each row has an Exclude/Include toggle.
 The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
 versus benchmark terminals. Fixture prices are total-return series in GBP.
+Official ONS CPIH (`L522`) restates terminal value, contributions, profit and
+XIRR in today's purchasing power. Months after `inflation_as_of` hold the last
+published index flat. The `CASH` benchmark compounds the official Bank of
+England Bank Rate (`IUDBEDR`) at `rate / 365` per calendar day.
 
 The dashboard is split into Overview, Positions, Ledger, Planning and
 Connections. Hash routes such as `#ledger` survive refresh and the back button.
 The overview stays limited to portfolio value, contributions, gain, XIRR, an
 account filter, the actual-versus-benchmark chart and a compact strategy table.
-The dashboard draws interactive SVG charts for contributions versus strategy
-and benchmark, underwater drawdown, and monthly cash flow. Preset chips run
-`100% VWRL`, `60/40 VWRL/VUSA`, `100% S&P 500 (VUSA)` and equal-weight with
-one tap. **Compare Strategies** replays the same ledger against `100% VWRL`,
-`100% VUSA`, `60/40 VWRL/VUSA` and `80/20 Global/Cash` (weights are editable)
-and ranks the books by XIRR and max drawdown. The UK ISA panel tracks
+A Nominal / Real (CPIH-adjusted) toggle switches Overview figures between cash
+GBP and inflation-adjusted purchasing power. The dashboard draws interactive SVG
+charts for contributions versus strategy and benchmark, underwater drawdown, and
+monthly cash flow. Preset chips run `100% VWRL`, `60/40 VWRL/VUSA`,
+`100% S&P 500 (VUSA)` and equal-weight with one tap. **Compare Strategies**
+replays the same ledger against `100% VWRP Global Acc`, `100% VUAG S&P 500 Acc`,
+`100% VWRL`, `60/40 Global/Gilts` and `BoE Cash`. **More benchmarks** adds
+`100% VUSA`, `80/20 Global/Cash`, `Gold (SGLN)` and `Overnight Cash (CSH2)`.
+The UK ISA panel tracks
 subscriptions from 6 April to 5 April against the £20,000 allowance, days left
 in the tax year, and trailing 3-, 6- and 12-month contribution pace. The
 milestone planner compounds a starting portfolio and monthly amount at a
@@ -247,8 +259,9 @@ visible until you exit preview. **Sync all** refreshes every configured
 provider. On a phone, cash-flow and monthly tables become stacked cards.
 
 The overview includes a monthly savings-rate table with ISA, GIA and cash
-breakdowns. Backtest and Compare can switch to real terms using a configurable
-CPI assumption (default 2.5%) and show real XIRR beside nominal XIRR. Save a
+breakdowns. Backtest and Compare always return CPIH-adjusted real fields beside
+the nominal figures. Pass `real=1` to prefer those fields in clients, or an
+explicit `cpi` assumption to keep the older constant-rate deflator. Save a
 named allocation from either panel and reload it in one tap. **Export CSV**
 downloads the cash-flow ledger; **Export JSON** downloads the current backtest.
 A header control switches light and dark themes and remembers the choice.

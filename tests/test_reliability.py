@@ -257,7 +257,7 @@ class BacktestFilterTests(unittest.TestCase):
         from alpholio.sample import build_sample_db
         db = build_sample_db()
         self.addCleanup(db.close)
-        prices = load_fixture(("VWRL", "VUSA", "CASH"))
+        prices = load_fixture()
         combined = run(db, prices, weights={"VWRL": 1}, as_of=NOW.date(), price_source="fixture")
         isa = run(db, prices, weights={"VWRL": 1}, as_of=NOW.date(), price_source="fixture",
                   provider="trading212", account="isa")

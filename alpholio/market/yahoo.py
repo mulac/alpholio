@@ -37,14 +37,29 @@ YAHOO_TICKERS = {
     "VWRL": "VWRL.L",
     "VUSA": "VUSA.L",
     "VWRP": "VWRP.L",
-    "VHVG": "VHVG.L",
-    "SGLN": "SGLN.L",
-    "VAGP": "VAGP.L",
-    "CSH2": "CSH2.L",
     "VUAG": "VUAG.L",
+    "IGLT": "IGLT.L",
+    "SGLN": "SGLN.L",
+    "CSH2": "CSH2.L",
+    "VHVG": "VHVG.L",
+    "VAGP": "VAGP.L",
     "EQQQ": "EQQQ.L",
     "HMWO": "HMWO.L",
 }
+# Verified London quotes: SGLN and CSH2 print in pence; the others print in pounds.
+PENCE_LISTINGS = frozenset({"SGLN", "CSH2"})
+GBP_BANDS = {
+    "VWRL": (Decimal("20"), Decimal("400")),
+    "VUSA": (Decimal("20"), Decimal("250")),
+    "VWRP": (Decimal("20"), Decimal("400")),
+    "VUAG": (Decimal("20"), Decimal("250")),
+    "IGLT": (Decimal("3"), Decimal("40")),
+    "SGLN": (Decimal("10"), Decimal("200")),
+    "CSH2": (Decimal("1"), Decimal("20")),
+    "VHVG": (Decimal("20"), Decimal("300")),
+    "VAGP": (Decimal("5"), Decimal("80")),
+}
+JUMP_RATIO = Decimal("50")
 
 
 def yahoo_symbol(symbol):
@@ -69,12 +84,61 @@ def _london_day(timestamp):
     return datetime.fromtimestamp(int(timestamp), UTC).astimezone(LONDON).date()
 
 
+def _listing(symbol):
+    raw = (symbol or "").strip().upper()
+    if raw.endswith(".L"):
+        raw = raw[:-2]
+    return raw
+
+
 def _to_gbp(value, currency):
     amount = Decimal(str(value))
     code = (currency or "").strip()
     if code in PENCE or code.upper() == "GBX":
         return amount / Decimal(100)
     return amount
+
+
+def _in_band(value, band):
+    low, high = band
+    return low <= value <= high
+
+
+def _median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2]
+
+
+def _sanity_check_gbp(symbol, closes, quoted_currency):
+    """Reject 100x unit mistakes and day-to-day jumps after GBP normalisation."""
+    listing = _listing(symbol)
+    values = list(closes.values())
+    if not values:
+        raise PriceError("Yahoo Finance returned no quotes")
+    ordered_days = sorted(closes)
+    for prev, day in zip(ordered_days, ordered_days[1:]):
+        left, right = closes[prev], closes[day]
+        if left <= 0 or right <= 0:
+            raise PriceError("Invalid price")
+        ratio = right / left if right >= left else left / right
+        if ratio >= JUMP_RATIO:
+            raise PriceError("Price series jumped by about 100x; check GBp versus GBP units")
+    band = GBP_BANDS.get(listing)
+    if not band:
+        return closes, quoted_currency
+    mid = _median(values)
+    if _in_band(mid, band):
+        return closes, quoted_currency
+    scaled_down = {day: value / Decimal(100) for day, value in closes.items()}
+    scaled_up = {day: value * Decimal(100) for day, value in closes.items()}
+    if _in_band(_median(list(scaled_down.values())), band) and mid > band[1]:
+        # Quoted as pounds but the prints are still in pence.
+        return scaled_down, "GBp"
+    if _in_band(_median(list(scaled_up.values())), band) and mid < band[0]:
+        raise PriceError("GBP prices look like they were divided by 100")
+    if listing in PENCE_LISTINGS and mid > band[1]:
+        raise PriceError("Pence quote was left undivided")
+    raise PriceError("Price units look inconsistent with GBP")
 
 
 def parse_yahoo_chart(payload, *, symbol):
@@ -112,8 +176,9 @@ def parse_yahoo_chart(payload, *, symbol):
         closes[day] = gbp
     if not closes:
         raise PriceError("Yahoo Finance returned no quotes")
+    closes, quoted = _sanity_check_gbp(symbol, closes, currency or BASE)
     series = _series(symbol, BASE, "total_return", closes)
-    series["quoted_currency"] = currency or BASE
+    series["quoted_currency"] = quoted or BASE
     series["source"] = "yahoo"
     series["yahoo_symbol"] = meta.get("symbol") or yahoo_symbol(symbol)
     return series
@@ -134,7 +199,7 @@ def fetch_yahoo(symbols, *, start, end, currency=BASE, getter=None):
     series = {}
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     for symbol in symbols:
-        if symbol == "CASH":
+        if symbol in {"CASH", "BOE_CASH"}:
             continue
         ticker = yahoo_symbol(symbol)
         url = (
@@ -146,10 +211,11 @@ def fetch_yahoo(symbols, *, start, end, currency=BASE, getter=None):
         if currency != BASE:
             raise PriceError("Price currency must match the GBP base")
         series[symbol] = item
-    if "CASH" in symbols:
+    if "CASH" in symbols or "BOE_CASH" in symbols:
         days = sorted({day for item in series.values() for day in item["closes"]})
         if not days:
             raise PriceError("Yahoo Finance returned no quotes")
-        series["CASH"] = _series("CASH", currency, "cash", {day: Decimal(1) for day in days})
-        series["CASH"]["source"] = "yahoo"
+        from alpholio.macro import cash_series, load_macro
+        series["CASH"] = cash_series(days, load_macro())
+        series["CASH"]["source"] = "boe"
     return series
