@@ -52,6 +52,9 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .badge{display:inline-block;font-size:.8rem;padding:.1rem .4rem;border:1px solid var(--line);margin-left:.3rem}
 .banner{display:none;position:sticky;top:0;z-index:5;background:var(--banner);color:#fff;padding:.7rem 1rem;align-items:center;justify-content:space-between;gap:.7rem;flex-wrap:wrap}
 .banner.on{display:flex}
+.banner.warn{background:#8a5a12}
+#asof-banner{display:none;background:#8a5a12;color:#fff;padding:.7rem 1rem;margin:0}
+#asof-banner.on{display:block}
 .banner strong{letter-spacing:.02em}
 .chips{display:flex;flex-wrap:wrap;gap:.45rem;margin:.4rem 0 .8rem}
 .chips button{background:var(--chip);color:var(--ink);border-color:var(--line);min-height:2.5rem}
@@ -119,6 +122,7 @@ tr.excluded td,article.excluded{opacity:.62}
   <div><strong>Sample data</strong> — preview only. Sample figures stay in memory. CSV import still writes to your real ledger.</div>
   <button type="button" class="secondary" id="exit-sample">Exit preview</button>
 </div>
+<div id="asof-banner" class="banner warn" role="status"></div>
 <header>
   <div><h1>Alpholio</h1><p class="muted">Cash-flow ledger and backtests. Amounts stay on this host.</p></div>
   <nav>
@@ -139,11 +143,12 @@ tr.excluded td,article.excluded{opacity:.62}
     <div id="cards" class="grid"></div>
     <div class="pills" id="savings-pills"></div>
     <h2>Monthly savings rate</h2>
-    <p class="muted">Inflows are deposits, dividends and interest. Outflows are withdrawals, spending and fees. Transfers between your own accounts stay out of the rate.</p>
+    <p class="muted">Inflows are deposits, dividends, interest and unmatched external transfers. Outflows are withdrawals, spending, fees and outgoing transfers. Matched internal transfers stay out of the rate.</p>
     <div class="pills" id="monthly-savings-pills"></div>
     <div id="monthly-savings"></div>
     <div class="actions"><a class="export-link" id="export-csv" href="/api/export/cashflows.csv">Export CSV</a></div>
     <h2>Accounts</h2><div id="accounts"></div>
+    <h2>Positions</h2><div id="positions"></div>
     <h2>Monthly net cash flow</h2>
     <div class="legend"><span><i class="swatch" style="background:var(--in)"></i>Inflows</span><span><i class="swatch" style="background:var(--out)"></i>Outflows</span></div>
     <div class="chart-wrap"><svg id="cashflow-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Monthly net cash flow"></svg><div class="tooltip" id="cashflow-tip"></div></div>
@@ -314,6 +319,24 @@ function qs(){ return sampleMode ? "sample=1" : ""; }
 function withSample(path){
   if(!sampleMode) return path;
   return path + (path.includes("?") ? "&" : "?") + "sample=1";
+}
+function showAsOfWarning(body){
+  const banner = document.getElementById("asof-banner");
+  if(!banner) return;
+  const requested = body && body.requested_as_of;
+  const effective = body && (body.effective_as_of || body.as_of);
+  const warns = (body && body.warnings) || [];
+  if(requested && effective && effective < requested){
+    banner.classList.add("on");
+    const extra = warns.filter(item=>!String(item).includes("Price series ends on"));
+    banner.textContent = "Price series ends on "+effective+". Requested as-of "+requested+" uses the last available close."+(extra.length?" "+extra.join(" "):"");
+  } else if(warns.length){
+    banner.classList.add("on");
+    banner.textContent = warns.join(" ");
+  } else {
+    banner.classList.remove("on");
+    banner.textContent = "";
+  }
 }
 function cssVar(name, fallback){
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -492,16 +515,24 @@ async function load(){
     ["Accounts", overview.accounts.length]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   document.getElementById("savings-pills").innerHTML = [
-    ["Net inflow", gbp(savings.net_inflow||overview.net_external)],
+    ["Net contributions", gbp(savings.net_contributions_gbp||savings.net_inflow||overview.net_external)],
     ["Savings rate", savings.savings_rate==null?"—":pct(savings.savings_rate)],
-    ["Deposits", gbp(savings.deposits)],
-    ["Withdrawals", gbp(savings.withdrawals)]
+    ["Deposits", gbp(savings.deposits_gbp||savings.deposits)],
+    ["Transfers", gbp(savings.transfers_gbp||0)],
+    ["Withdrawals", gbp(savings.withdrawals_gbp||savings.withdrawals)]
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
   renderMonthlySavings(overview.monthly_savings||{});
   document.getElementById("export-csv").href = withSample("/api/export/cashflows.csv");
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
+  try{
+    const held = await fetch(withSample("/api/positions")).then(r=>r.json());
+    document.getElementById("positions").innerHTML = table(
+      ["Ticker","Account","Quantity","Value","Avg cost","Weight"],
+      (held.positions||[]).map(p=>[esc(p.ticker), esc(p.account), p.quantity, gbp(p.value_gbp), p.average_cost_gbp?gbp(p.average_cost_gbp):"—", p.weight_pct==null?"—":Number(p.weight_pct).toFixed(1)+"%"]), true)
+      + "<p class=muted>Cash "+gbp(held.cash_gbp)+" · total "+gbp(held.total_value_gbp)+"</p>";
+  }catch(err){ document.getElementById("positions").innerHTML = "<p class=muted>Positions unavailable.</p>"; }
   document.getElementById("health").innerHTML = table(
     ["Provider","Label","Status","Last success","Last error","Events"],
     providers.providers.map(p=>[p.provider,p.label,"<span class="+p.status+">"+p.status+"</span>",
@@ -541,7 +572,8 @@ async function runBacktest(ev){
   const res = await fetch("/api/backtest?"+q.toString());
   const body = await res.json();
   if(!res.ok){status.innerHTML = "<span class=err>"+(body.error||"Backtest failed")+"</span>";return;}
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" using "+body.currency+" prices."+(realOn?" · real terms at "+(Number(body.cpi||0)*100).toFixed(1)+"% CPI":"");
+  showAsOfWarning(body);
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" using "+body.currency+" prices · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+(realOn?" · real terms at "+(Number(body.cpi||0)*100).toFixed(1)+"% CPI":"");
   const m = body.strategy.metrics;
   document.getElementById("metrics").innerHTML = [
     ["Terminal value", gbp(realOn?m.real_terminal_value:m.terminal_value)],
@@ -553,6 +585,7 @@ async function runBacktest(ev){
     ["Book","Terminal","XIRR","Real XIRR","TWR"],
     [["Strategy", gbp(realOn?body.comparison.strategy_real_terminal:body.comparison.strategy_terminal), pct(body.comparison.strategy_xirr), pct(body.comparison.strategy_real_xirr), pct(body.comparison.strategy_twr)],
      ["Benchmark", gbp(realOn?body.comparison.benchmark_real_terminal:body.comparison.benchmark_terminal), pct(body.comparison.benchmark_xirr), pct(body.comparison.benchmark_real_xirr), pct(body.comparison.benchmark_twr)],
+     ["Actual portfolio", gbp((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.terminal_value:body.comparison.actual_terminal), pct((body.actual_portfolio||{}).metrics?body.actual_portfolio.metrics.xirr:body.comparison.actual_xirr), "—", "—"],
      ["Difference", gbp(body.comparison.difference), "—", "—", "—"]]);
   lineChart(document.getElementById("chart"), document.getElementById("chart-tip"), body.series||[]);
   drawdownChart(document.getElementById("drawdown-chart"), document.getElementById("drawdown-tip"), body.series||[]);
@@ -715,7 +748,10 @@ async function loadPlanning(){
   document.getElementById("pace-pills").innerHTML = [
     ["3-month avg", gbp(pace.avg_3m)+"/mo"],
     ["6-month avg", gbp(pace.avg_6m)+"/mo"],
-    ["12-month avg", gbp(pace.avg_12m)+"/mo"]
+    ["12-month avg", gbp(pace.avg_12m)+"/mo"],
+    ["Lifetime deposits", gbp(pace.deposits_gbp)],
+    ["Lifetime transfers", gbp(pace.transfers_gbp)],
+    ["Lifetime net contributions", gbp(pace.net_contributions_gbp)]
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
   if(pace.avg_12m && Number(pace.avg_12m)>0) document.getElementById("plan-monthly").value = String(Math.round(Number(pace.avg_12m)));
   if(data.portfolio && Number(data.portfolio.value)>0) document.getElementById("plan-start").value = String(Math.round(Number(data.portfolio.value)));
@@ -744,29 +780,33 @@ async function runCompare(){
   });
   const body = await res.json();
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+body.as_of+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
+  showAsOfWarning(body);
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
+  const books = body.strategies.concat(body.actual_portfolio ? [body.actual_portfolio] : []);
   const names = body.strategies.map(s=>s.name);
   const colors = compareColors();
   document.getElementById("compare-legend").innerHTML = names.map((name,i)=>"<span><i class=swatch style='background:"+colors[i%colors.length]+"'></i>"+esc(name)+"</span>").join("");
   compareChart(document.getElementById("compare-chart"), document.getElementById("compare-tip"), body.overlay||[], names);
   const best = body.ranking.best_xirr, low = body.ranking.lowest_max_drawdown;
-  const rows = body.strategies.map(s=>{
+  const rows = books.map(s=>{
     const m = s.metrics;
     const marks = [];
     if(s.name===best) marks.push("best XIRR");
     if(s.name===low) marks.push("lowest drawdown");
+    if(s.name==="Actual portfolio") marks.push("live snapshot");
     return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(realOn?m.real_terminal_value:m.terminal_value), gbp(m.net_profit), pct(m.xirr), pct(m.real_xirr), pct(m.twr), pct(m.max_drawdown)];
   });
   document.getElementById("compare-table").innerHTML = table(
-    ["Strategy","Final value","Net profit","XIRR","Real XIRR","TWR","Max drawdown"], rows, true) + cards(body.strategies.map(s=>{
+    ["Strategy","Final value","Net profit","XIRR","Real XIRR","TWR","Max drawdown"], rows, true) + cards(books.map(s=>{
       const m = s.metrics;
       const marks = [];
       if(s.name===best) marks.push("best XIRR");
       if(s.name===low) marks.push("lowest drawdown");
+      if(s.name==="Actual portfolio") marks.push("live snapshot");
       return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(realOn?m.real_terminal_value:m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>Real XIRR</span><span>"+pct(m.real_xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
     }), "flow-card");
   [...document.querySelectorAll("#compare-table tbody tr")].forEach((tr,i)=>{
-    const name = body.strategies[i].name;
+    const name = books[i] && books[i].name;
     if(name===best) tr.classList.add("rank-best");
     if(name===low) tr.querySelector("td:last-child").classList.add("rank-dd");
   });
@@ -986,7 +1026,8 @@ async function loadMarketStatus(){
     const data = await api(withSample("/api/prices/status"));
     const tickers = (data.tickers||[]).filter(t=>t.row_count).slice(0,4)
       .map(t=>t.ticker+" "+(t.first_date||"?")+"→"+(t.last_date||"?")+" · "+t.row_count+" rows").join(" · ");
-    el.textContent = (data.source||"fixture")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
+    const source = data.price_source || data.source || "fixture";
+    el.textContent = source+(source==="fixture"?" · last-resort fixture":"")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
   }catch(err){ el.textContent = err.message; }
 }
 document.getElementById("refresh-prices").onclick = async ()=>{

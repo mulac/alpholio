@@ -44,6 +44,34 @@ class Strategy:
         return {symbol: weight / total for symbol, weight in weights.items()}
 
 
+FUNDING_TYPES = frozenset({"deposit", "withdrawal", "transfer", "spending"})
+
+
+def funding_delta(item):
+    """Signed GBP contribution for a funding cash flow. Other kinds contribute 0."""
+    kind, amount = item["flow_type"], item["amount"]
+    if kind == "deposit" or (kind == "transfer" and amount > 0):
+        return abs(amount)
+    if kind == "withdrawal" or kind == "spending" or (kind == "transfer" and amount < 0):
+        return -abs(amount)
+    return ZERO
+
+
+def eligible_funding_flows(flows, *, as_of=None):
+    selected = []
+    for item in flows:
+        if item["flow_type"] not in FUNDING_TYPES:
+            continue
+        if as_of is not None and item["day"] > as_of:
+            continue
+        selected.append(item)
+    return selected
+
+
+def funding_total(flows, *, as_of=None):
+    return sum((funding_delta(item) for item in eligible_funding_flows(flows, as_of=as_of)), ZERO)
+
+
 @dataclass
 class BacktestResult:
     as_of: str
@@ -55,12 +83,29 @@ class BacktestResult:
     series: list = field(default_factory=list)
     real: bool = False
     cpi: str = "0.025"
+    requested_as_of: str | None = None
+    effective_as_of: str | None = None
+    price_source: str | None = None
+    warnings: list = field(default_factory=list)
+    unapplied_after_price_end_gbp: str = "0"
+    unapplied_flow_count: int = 0
+    actual_portfolio: dict | None = None
 
     def as_dict(self):
-        return dict(as_of=self.as_of, currency=self.currency, strategy=self.strategy,
-                    benchmark=self.benchmark, comparison=self.comparison,
-                    cash_flows=self.cash_flows, series=self.series,
-                    real=self.real, cpi=self.cpi)
+        payload = dict(as_of=self.as_of, currency=self.currency, strategy=self.strategy,
+                       benchmark=self.benchmark, comparison=self.comparison,
+                       cash_flows=self.cash_flows, series=self.series,
+                       real=self.real, cpi=self.cpi,
+                       requested_as_of=self.requested_as_of or self.as_of,
+                       effective_as_of=self.effective_as_of or self.as_of,
+                       warnings=list(self.warnings),
+                       unapplied_after_price_end_gbp=self.unapplied_after_price_end_gbp,
+                       unapplied_flow_count=self.unapplied_flow_count)
+        if self.price_source:
+            payload["price_source"] = self.price_source
+        if self.actual_portfolio is not None:
+            payload["actual_portfolio"] = self.actual_portfolio
+        return payload
 
 
 def parse_weights(text):
@@ -149,6 +194,19 @@ def _trade(holdings, cash, series_map, day, target, cost_bps):
     return holdings, cash
 
 
+def _flows_through(by_day, prev_day, day):
+    """Cash flows with prev_day < flow.date <= day. prev_day None means -inf."""
+    items = []
+    for stamp, group in by_day.items():
+        if stamp > day:
+            continue
+        if prev_day is not None and stamp <= prev_day:
+            continue
+        items.extend(group)
+    items.sort(key=lambda item: (item["day"], item["flow_type"]))
+    return items
+
+
 def simulate(flows, prices, strategy: Strategy, *, as_of=None):
     weights = strategy.normalised()
     symbols = tuple(weights)
@@ -157,13 +215,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         raise PriceError("Missing price series")
     if not flows:
         raise ValueError("No funding history")
-    start = min(item["day"] for item in flows)
-    end = as_of or max(max(item["day"] for item in flows),
-                       max(prices[symbols[0]]["closes"]))
+    requested = as_of
+    eligible = [item for item in flows if requested is None or item["day"] <= requested]
+    if not eligible:
+        raise ValueError("No funding history")
+    start = min(item["day"] for item in eligible)
+    price_end = max(prices[symbols[0]]["closes"])
+    end = min(requested, price_end) if requested is not None else max(
+        max(item["day"] for item in eligible), price_end)
     days = calendar({symbol: prices[symbol] for symbol in symbols}, start, end)
+    last_price_day = days[-1]
     total_return = all(prices[symbol]["kind"] in {"total_return", "cash"} for symbol in symbols)
     by_day = {}
-    for item in flows:
+    for item in eligible:
         by_day.setdefault(item["day"], []).append(item)
 
     holdings = {symbol: ZERO for symbol in symbols}
@@ -174,23 +238,25 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
     investor = []
     peak_index = []
     last_month = None
+    applied_funding = ZERO
 
     with localcontext() as ctx:
         ctx.prec = 48
         prev_nav = None
+        prev_day = None
         for day in days:
             marked_before = _mark(holdings, cash, prices, day) if prev_nav is not None else None
-            day_flows = by_day.get(day, [])
-            # Apply flows dated on non-trading days on the next priced day.
-            if day == days[0]:
-                for earlier, items in by_day.items():
-                    if earlier < day:
-                        day_flows = items + day_flows
+            # Apply every flow in (prev_price_date, price_date], including weekends,
+            # holidays, and gaps between sparse quotes. Pre-start flows land on d_0.
+            day_flows = _flows_through(by_day, prev_day, day)
             external = ZERO
             income = ZERO
             costs = ZERO
             for item in day_flows:
                 kind, amount = item["flow_type"], item["amount"]
+                delta = funding_delta(item)
+                if delta:
+                    applied_funding += delta
                 if kind == "deposit" or (kind == "transfer" and amount > 0):
                     cash += abs(amount)
                     external += abs(amount)
@@ -210,6 +276,7 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
                 elif kind == "fee":
                     costs += abs(amount)
                     cash -= abs(amount)
+            prev_day = day
             if cash < 0:
                 # Raise cash by selling pro-rata before rebalancing.
                 nav = _mark(holdings, ZERO, prices, day)
@@ -260,6 +327,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         terminal = _mark(holdings, cash, prices, days[-1])
         investor.append((days[-1], terminal))
         index = [Decimal(point["index"]) for point in navs] or [Decimal(1)]
+        unapplied = [item for item in eligible_funding_flows(eligible, as_of=requested)
+                     if item["day"] > last_price_day]
+        unapplied_gbp = sum((funding_delta(item) for item in unapplied), ZERO)
+        total_eligible = funding_total(eligible, as_of=requested)
+        warnings = []
+        if unapplied:
+            warnings.append(
+                f"{len(unapplied)} funding cash flow(s) dated after the last price "
+                f"{last_price_day.isoformat()} were not applied "
+                f"({number(unapplied_gbp)} GBP)."
+            )
+        if applied_funding + unapplied_gbp != total_eligible:
+            raise ValueError("Cash-flow accounting invariant failed")
         metrics = dict(
             terminal_value=number(terminal),
             net_contributions=number(contributed),
@@ -267,12 +347,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
             twr=None if (growth := twr(twr_pairs)) is None else number(growth),
             max_drawdown=number(max_drawdown(index or [Decimal(1)])),
             nav_drawdown=number(max_drawdown(peak_index or [ZERO])),
+            unapplied_after_price_end_gbp=number(unapplied_gbp),
+            unapplied_flow_count=len(unapplied),
+            total_eligible_funding_gbp=number(total_eligible),
         )
         return dict(metrics=metrics, series=navs, holdings={symbol: number(units)
                                                             for symbol, units in holdings.items()},
                     cash=number(cash), weights={symbol: number(weight)
                                                 for symbol, weight in weights.items()},
-                    investor=investor)
+                    investor=investor, warnings=warnings,
+                    unapplied_after_price_end_gbp=number(unapplied_gbp),
+                    unapplied_flow_count=len(unapplied),
+                    effective_as_of=last_price_day.isoformat(),
+                    requested_as_of=(requested or last_price_day).isoformat())
 
 
 def _invest_cash(holdings, cash, prices, day, weights, cost_bps):
@@ -407,9 +494,98 @@ def _with_drawdown(series):
     return out
 
 
+def snapshot_portfolio_value(db, *, brokers_only=True):
+    """Latest GBP snapshot totals. Broker accounts are the invested portfolio."""
+    rows = db.execute("""
+        SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments
+        FROM accounts a
+        JOIN snapshots s ON s.account=a.id AND s.observed_at=(
+            SELECT max(observed_at) FROM snapshots WHERE account=a.id)
+        ORDER BY a.provider, a.label
+    """).fetchall()
+    total = ZERO
+    cash = ZERO
+    observed = None
+    incomplete = False
+    accounts = []
+    for provider, label, observed_at, currency, value, cash_value, investments in rows:
+        if brokers_only and provider not in BROKERS:
+            continue
+        if currency and currency != "GBP":
+            incomplete = True
+            continue
+        if value in (None, ""):
+            incomplete = True
+            continue
+        total += Decimal(value)
+        cash += Decimal(cash_value or 0)
+        observed = observed_at if observed is None or observed_at > observed else observed
+        accounts.append(dict(provider=provider, label=label, total=value, cash=cash_value,
+                             investments=investments, observed_at=observed_at, currency=currency))
+    return dict(value=total, cash=cash, observed_at=observed, incomplete=incomplete,
+                accounts=accounts)
+
+
+def actual_portfolio_book(db, flows, *, as_of=None):
+    """Actual money-weighted result from live snapshots and the same funding flows."""
+    snap = snapshot_portfolio_value(db)
+    eligible = [item for item in flows if as_of is None or item["day"] <= as_of]
+    investor = []
+    contributed = ZERO
+    for item in eligible:
+        delta = funding_delta(item)
+        if not delta:
+            continue
+        contributed += delta
+        investor.append((item["day"], -delta))
+    terminal = snap["value"]
+    terminal_day = as_of
+    if snap["observed_at"]:
+        observed_day = _day(snap["observed_at"])
+        terminal_day = observed_day if terminal_day is None else min(terminal_day, observed_day)
+        if as_of is None:
+            terminal_day = observed_day
+    if terminal_day is None:
+        terminal_day = max((item["day"] for item in eligible), default=date.today())
+    if terminal > 0:
+        investor.append((terminal_day, terminal))
+    rate = xirr(investor) if investor else None
+    metrics = dict(
+        terminal_value=number(terminal),
+        net_contributions=number(contributed),
+        net_profit=number(terminal - contributed),
+        xirr=None if rate is None else number(rate),
+        twr=None,
+        max_drawdown=None,
+        cash=number(snap["cash"]),
+        incomplete=snap["incomplete"] or not snap["accounts"],
+        observed_at=snap["observed_at"],
+    )
+    return dict(
+        name="Actual portfolio",
+        weights={},
+        metrics=metrics,
+        series=[],
+        holdings={},
+        cash=number(snap["cash"]),
+        accounts=snap["accounts"],
+    )
+
+
+def _as_of_fields(requested, effective):
+    requested_text = requested.isoformat() if requested is not None else effective
+    warnings = []
+    if requested is not None and effective < requested.isoformat():
+        warnings.append(
+            f"Price series ends on {effective}; requested as-of {requested.isoformat()} "
+            "uses the last available close."
+        )
+    return requested_text, effective, warnings
+
+
 def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost_bps=0,
                        as_of=None, include_bank_spending=False, include_bank_transfers=False,
-                       base=BASE, real=False, cpi=DEFAULT_CPI):
+                       base=BASE, real=False, cpi=DEFAULT_CPI, price_source=None):
     """Replay the same cash-flow ledger against 2–4 named allocations."""
     specs = parse_strategy_list(strategies)
     rows, flows = ledger_flows(
@@ -428,8 +604,11 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
         raise PriceError("Missing price series")
     chosen = {symbol: prices[symbol] for symbol in needed}
     books = []
+    first_sim = None
     for name, strategy, weights in prepared:
         simulated = simulate(flows, chosen, strategy, as_of=as_of)
+        if first_sim is None:
+            first_sim = simulated
         metrics = dict(simulated["metrics"])
         terminal = Decimal(metrics["terminal_value"])
         contributed = Decimal(metrics["net_contributions"])
@@ -459,27 +638,42 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
             real_values={book["name"]: indexed[i][day].get("real_nav") for i, book in enumerate(books)
                          if day in indexed[i]},
         ))
-    as_of_day = as_of or date.fromisoformat(books[0]["series"][-1]["date"])
+    effective = books[0]["series"][-1]["date"]
+    requested_text, effective, as_of_warnings = _as_of_fields(as_of, effective)
     ranked_real = [book for book in books if book["metrics"].get("real_xirr") is not None]
     best_real = (max(ranked_real, key=lambda book: Decimal(book["metrics"]["real_xirr"]))["name"]
                  if ranked_real else None)
-    return dict(
-        as_of=as_of_day.isoformat(),
+    warnings = list(as_of_warnings)
+    warnings.extend((first_sim or {}).get("warnings") or [])
+    if price_source == "fixture":
+        warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
+    actual = actual_portfolio_book(db, flows, as_of=as_of)
+    payload = dict(
+        as_of=effective,
+        requested_as_of=requested_text,
+        effective_as_of=effective,
         currency=base,
         real=bool(real),
         cpi=number(parse_cpi(cpi)),
         strategies=books,
+        actual_portfolio=actual,
         ranking=dict(best_xirr=best_xirr, lowest_max_drawdown=lowest_dd, best_real_xirr=best_real),
         overlay=overlay,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),
                         count=len(rows)),
+        warnings=warnings,
+        unapplied_after_price_end_gbp=first_sim.get("unapplied_after_price_end_gbp") or "0",
+        unapplied_flow_count=first_sim.get("unapplied_flow_count") or 0,
     )
+    if price_source:
+        payload["price_source"] = price_source
+    return payload
 
 
 def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
         as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE,
-        real=False, cpi=DEFAULT_CPI):
+        real=False, cpi=DEFAULT_CPI, price_source=None):
     rows, flows = ledger_flows(
         db, include_bank_spending=include_bank_spending,
         include_bank_transfers=include_bank_transfers, base=base,
@@ -548,11 +742,29 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         strategy_real_terminal=left_metrics.get("real_terminal_value"),
         benchmark_real_terminal=right_metrics.get("real_terminal_value"),
     )
+    effective = left["series"][-1]["date"]
+    requested_text, effective, as_of_warnings = _as_of_fields(as_of, effective)
+    warnings = list(as_of_warnings)
+    warnings.extend(left.get("warnings") or [])
+    if price_source == "fixture":
+        warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
+    actual = actual_portfolio_book(db, flows, as_of=as_of)
+    comparison = dict(
+        comparison,
+        actual_terminal=actual["metrics"]["terminal_value"],
+        actual_xirr=actual["metrics"]["xirr"],
+        actual_net_profit=actual["metrics"]["net_profit"],
+    )
     return BacktestResult(
-        as_of=(as_of or date.fromisoformat(left["series"][-1]["date"])).isoformat(),
+        as_of=effective,
         currency=base, strategy=left, benchmark=right, comparison=comparison,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),
                         count=len(rows)),
         series=left_series, real=bool(real), cpi=number(cpi),
+        requested_as_of=requested_text, effective_as_of=effective,
+        price_source=price_source, warnings=warnings,
+        unapplied_after_price_end_gbp=left.get("unapplied_after_price_end_gbp") or "0",
+        unapplied_flow_count=left.get("unapplied_flow_count") or 0,
+        actual_portfolio=actual,
     )

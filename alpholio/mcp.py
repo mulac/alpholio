@@ -233,6 +233,17 @@ def call_tool(settings, name, arguments, prices_loader):
                      twr=book["metrics"]["twr"], max_drawdown=book["metrics"]["max_drawdown"])
                 for book in payload["strategies"]
             ]
+            actual = payload.get("actual_portfolio") or {}
+            if actual:
+                metrics = actual.get("metrics") or {}
+                payload["summary"].append(dict(
+                    name=actual.get("name") or "Actual portfolio",
+                    terminal_value=metrics.get("terminal_value"),
+                    net_profit=metrics.get("net_profit"),
+                    xirr=metrics.get("xirr"),
+                    twr=metrics.get("twr"),
+                    max_drawdown=metrics.get("max_drawdown"),
+                ))
             return payload
         raise ValueError("Unknown tool")
     finally:

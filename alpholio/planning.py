@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 from alpholio.database import number
-from alpholio.ledger import cash_flows, overview
+from alpholio.ledger import cash_flows, funding_breakdown, overview
 
 LONDON = ZoneInfo("Europe/London")
 ISA_ALLOWANCE = Decimal("20000")
@@ -97,30 +97,34 @@ def isa_allowance(db, *, as_of=None):
     )
 
 
-def _broker_net_by_month(db):
+def _broker_funding_by_month(db):
     buckets = {}
+    counted = []
     for flow in cash_flows(db):
         if flow["amount_base"] is None or flow.get("excluded"):
             continue
-        if flow["provider"] not in BROKERS:
+        if flow["provider"] not in BROKERS and flow["provider"] != "manual":
             continue
+        counted.append(flow)
         kind = flow["flow_type"]
         amount = Decimal(flow["amount_base"])
         if kind == "deposit":
             delta = abs(amount)
         elif kind == "withdrawal":
             delta = -abs(amount)
+        elif kind == "transfer":
+            delta = amount
         else:
             continue
         stamp = _flow_day(flow["occurred_at"])
         key = stamp.strftime("%Y-%m")
         buckets[key] = buckets.get(key, ZERO) + delta
-    return buckets
+    return buckets, counted
 
 
 def contribution_pace(db, *, as_of=None):
     as_of = as_of or london_today()
-    monthly = _broker_net_by_month(db)
+    monthly, counted = _broker_funding_by_month(db)
     result = {}
     for window in (3, 6, 12):
         total = ZERO
@@ -129,6 +133,8 @@ def contribution_pace(db, *, as_of=None):
             total += monthly.get(cursor.strftime("%Y-%m"), ZERO)
             cursor = _shift_month(cursor, -1)
         result[f"avg_{window}m"] = number(total / Decimal(window))
+    totals = funding_breakdown(counted, providers=BROKERS | {"manual"})
+    result.update(totals)
     result["currency"] = "GBP"
     result["as_of"] = as_of.isoformat()
     result["unit"] = "GBP/month"
