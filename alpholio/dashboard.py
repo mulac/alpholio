@@ -67,7 +67,7 @@ svg{width:100%;height:220px;background:var(--card);border:1px solid var(--line)}
       <label>Cost bps <input name="cost_bps" type="number" value="0" min="0" max="9999"></label>
       <button type="submit">Run backtest</button>
     </form>
-    <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
+    <div id="backtest-status" class="muted">Requires GBP total-return prices. Only broker deposits and withdrawals fund scenarios.</div>
     <div id="metrics" class="grid"></div>
     <svg id="chart" viewBox="0 0 640 220" role="img" aria-label="Net contributions versus market value"></svg>
     <div id="compare"></div>
@@ -126,10 +126,11 @@ async function runBacktest(ev){
   const data = new FormData(ev.target);
   const q = new URLSearchParams(data);
   const status = document.getElementById("backtest-status");
+  for (const id of ["metrics", "compare", "chart"]) document.getElementById(id).replaceChildren();
   status.textContent = "Running…";
   const res = await fetch("/api/backtest?"+q.toString());
   const body = await res.json();
-  if(!res.ok){status.innerHTML = "<span class=err>"+(body.error||"Backtest failed")+"</span>";return;}
+  if(!res.ok){status.textContent = body.error || "Backtest failed";return;}
   status.textContent = "As of "+body.as_of+" using "+body.currency+" prices.";
   const m = body.strategy.metrics;
   document.getElementById("metrics").innerHTML = [
