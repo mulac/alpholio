@@ -1,11 +1,13 @@
 """Stateless read-only Streamable HTTP MCP endpoint. No redirects, no writes."""
 
 import json
+from decimal import InvalidOperation
 
 from alpholio.backtest.engine import compare_strategies, parse_weights, run
 from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
+from alpholio.inputs import parse_limit
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro
 from alpholio.planning import (
@@ -206,11 +208,7 @@ def call_tool(settings, name, arguments, prices_loader):
         if name == "provider_status":
             return dict(sample=sample, providers=_safe_health(provider_health(db, configured)))
         if name == "list_cashflows":
-            limit = arguments.get("limit") or 100
-            try:
-                limit = max(1, min(int(limit), 500))
-            except (TypeError, ValueError):
-                raise ValueError("Invalid limit") from None
+            limit = parse_limit(arguments.get("limit"), default=100, maximum=500)
             rows = cash_flows(
                 db,
                 provider=arguments.get("provider") or None,
@@ -276,10 +274,13 @@ def call_tool(settings, name, arguments, prices_loader):
                 if monthly in (None, ""):
                     monthly = pace["avg_12m"] if pace.get("avg_12m") not in (None, "", "0") else (
                         pace.get("avg_3m") or 0)
+            horizon = arguments.get("horizon")
+            if horizon in (None, ""):
+                horizon = 20
             payload = projection_summary(
                 start=start,
                 monthly=monthly,
-                horizon=arguments.get("horizon") or 20,
+                horizon=horizon,
                 target=arguments.get("target") if arguments.get("target") not in (None, "") else 1000000,
                 conservative=arguments.get("conservative"),
                 base=arguments.get("base"),
@@ -405,6 +406,8 @@ def handle_rpc(settings, message, prices_loader):
             data = call_tool(settings, name, arguments, prices_loader)
         except (PriceError, ValueError) as exc:
             return _rpc_result(identity, _tool_text(dict(error=str(exc)), is_error=True)), 200
+        except InvalidOperation:
+            return _rpc_result(identity, _tool_text(dict(error="Invalid number"), is_error=True)), 200
         except Exception:
             return _rpc_result(identity, _tool_text(dict(error="Tool failed"), is_error=True)), 200
         return _rpc_result(identity, _tool_text(data)), 200

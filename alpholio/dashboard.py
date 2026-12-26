@@ -74,6 +74,9 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .flow-card strong,.month-card strong{display:block;font-size:1.05rem}
 .kv{display:grid;grid-template-columns:7.5rem 1fr;gap:.15rem .5rem;font-size:.92rem;margin-top:.35rem}
 .kv span:nth-child(odd){color:var(--muted)}
+.year-label,th.year-head,#yearly-table th{white-space:nowrap}
+#yearly-table .kv{grid-template-columns:max-content minmax(0,1fr);gap:.25rem .7rem}
+#yearly-table .kv .year-label,#yearly-table .kv span:nth-child(odd){white-space:nowrap}
 .rank-best{background:color-mix(in srgb, var(--ok) 16%, var(--card))}
 .rank-dd{outline:2px solid var(--ok)}
 .strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));gap:.7rem;margin:.6rem 0}
@@ -140,6 +143,7 @@ details.quiet summary{cursor:pointer;font-weight:600}
   header,main{padding:.7rem}
   nav{gap:.35rem}
   .kv{grid-template-columns:6.2rem 1fr}
+  #yearly-table .kv{grid-template-columns:max-content minmax(0,1fr);gap:.25rem .65rem}
 }
 </style></head><body>
 <div id="sample-banner" class="banner" role="status">
@@ -1215,7 +1219,10 @@ async function loadYearly(strategies){
     const row = ((books[0]||{}).calendar_returns||[]).find(item=>item.year===year) || {};
     return row.label || (body.years||[])[index] || String(year);
   });
-  const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[label+" nom", label+" real"]));
+  const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[
+    "<span class=year-label>"+esc(label)+" nom</span>",
+    "<span class=year-label>"+esc(label)+" real</span>",
+  ]));
   const rows = books.map(book=>{
     const byYear = {};
     (book.calendar_returns||[]).forEach(row=>{ byYear[row.year] = row; byYear[String(row.year)] = row; });
@@ -1232,7 +1239,7 @@ async function loadYearly(strategies){
     const yearBits = years.map((year, index)=>{
       const row = byYear[year] || {};
       const label = row.label || labels[index] || String(year);
-      return "<span>"+esc(label)+"</span><span>"+(row.available?pct(row.nominal):"—")+" nom · "+(row.available?pct(row.real):"—")+" real</span>";
+      return "<span class=year-label>"+esc(label)+"</span><span>"+(row.available?pct(row.nominal):"—")+" nom · "+(row.available?pct(row.real):"—")+" real</span>";
     }).join("");
     return "<article class=flow-card><strong>"+esc(book.name)+"</strong><div class=kv><span>Max DD</span><span>"+pct(book.max_drawdown)+"</span><span>Recovery</span><span>"+recovery+"</span>"+yearBits+"</div></article>";
   }), "flow-card");

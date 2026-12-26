@@ -23,6 +23,7 @@ from alpholio.macro import (
 from alpholio.backtest.prices import PriceError, calendar, close_on_or_after, close_on_or_before
 from alpholio.database import number
 from alpholio.flows import BASE
+from alpholio.inputs import parse_finite_decimal
 from alpholio.ledger import breakdown, cash_flows
 
 LONDON = ZoneInfo("Europe/London")
@@ -41,7 +42,13 @@ class Strategy:
             raise ValueError("Unknown rebalance rule")
         if not 0 <= self.cost_bps < 10000:
             raise ValueError("Invalid costs")
-        weights = {symbol: Decimal(str(weight)) for symbol, weight in self.weights.items()}
+        try:
+            weights = {
+                symbol: parse_finite_decimal(weight, name="weight")
+                for symbol, weight in self.weights.items()
+            }
+        except ValueError:
+            raise ValueError("Invalid allocation") from None
         if not weights or any(weight < 0 for weight in weights.values()):
             raise ValueError("Invalid allocation")
         total = sum(weights.values(), ZERO)
@@ -140,7 +147,10 @@ def parse_weights(text):
             key = key[:-2]
         if key == "BOE_CASH":
             key = "CASH"
-        weights[key] = Decimal(weight)
+        try:
+            weights[key] = parse_finite_decimal(weight, name="weight")
+        except ValueError:
+            raise ValueError("Invalid allocation") from None
     if not weights:
         raise ValueError("Invalid allocation")
     return weights
