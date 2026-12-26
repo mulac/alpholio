@@ -176,20 +176,28 @@ error class. The dashboard shows the same health without source payloads.
 Replay broker cash flows against an allocation:
 
 ```sh
-uv run --locked python main.py backtest --weights VWRL:0.6,VUSA:0.4 --benchmark VWRL
+uv run --locked python main.py backtest --prices returns.csv --weights VWRL:0.6,VUSA:0.4 --benchmark VWRL
 ```
 
-The default price source is a bundled deterministic fixture so the command and
-UI work offline. Point `--prices` or `PRICE_SERIES` at a CSV with
-`date,symbol,currency,close` for real history. `--cache` / `PRICE_CACHE` reuse a
-JSON series. `--live` may fetch public quotes when online; tests never do.
-Bank spending is excluded unless `--include-bank-spending` is set. Broker
-deposits and withdrawals are the default funding source so Monzo transfers are
-not double-counted.
+Supply daily GBP total returns via `--prices` or `PRICE_SERIES`. Example header and row:
+```csv
+date,symbol,currency,close,kind
+2026-01-02,VWRL,GBP,100,total_return
+```
+Check source currency, splits and reinvested distributions before import. For CASH use
+kind cash at par. Version 2 JSON caches are accepted. Rebuild legacy caches from
+verified data. Live unadjusted quotes and synthetic fallback are disabled.
+
+Broker deposits and withdrawals fund both scenarios. Historical dividends, interest
+and fees belong to the actual portfolio. Model scenario costs with --cost-bps.
+Unresolved transfers and mixed bank/broker replay require reconciliation first.
+Execution uses the next common close within five calendar days. XIRR uses original
+funding dates. The result reports the actual last common close. The breakdown
+covers the posted ledger through the cutoff, including non-funding rows.
 
 The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
-versus benchmark terminals. Fixture prices are total-return series in GBP.
+versus benchmark terminals.
 
 ## Offline checks
 

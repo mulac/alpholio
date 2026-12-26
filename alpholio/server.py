@@ -227,7 +227,7 @@ def handler_for(status):
                         cost_bps = int((query.get("cost_bps") or ["0"])[0])
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
-                        symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
+                        symbols = tuple(dict.fromkeys([*weights, benchmark]))
                         prices = _prices(status.settings, symbols, live=live)
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,

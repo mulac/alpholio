@@ -1,12 +1,13 @@
 """Replay ledger cash flows against allocation strategies and price series."""
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
 from alpholio.backtest.metrics import max_drawdown, twr, xirr
-from alpholio.backtest.prices import PriceError, calendar, close_on_or_after, close_on_or_before
+from alpholio.backtest.prices import PriceError, calendar
 from alpholio.database import number
 from alpholio.flows import BASE
 from alpholio.ledger import breakdown, cash_flows
@@ -20,7 +21,6 @@ class Strategy:
     weights: dict
     rebalance: str = "on_flow"
     cost_bps: int = 0
-    reinvest_income: bool = True
 
     def normalised(self):
         if self.rebalance not in {"on_flow", "monthly", "never"}:
@@ -78,14 +78,14 @@ def extract_flows(rows, *, include_bank_spending=False):
     """Turn classified ledger rows into dated GBP cash-flow buckets."""
     flows = []
     for row in rows:
+        kind = row["flow_type"]
+        if kind == "transfer":
+            raise ValueError("Resolve transfers before replaying external funding")
+        if kind not in {"deposit", "withdrawal"} and not (include_bank_spending and kind == "spending"):
+            continue
         if row["amount_base"] is None:
             raise ValueError("Cash flow is missing a GBP conversion rate")
         amount = Decimal(row["amount_base"])
-        kind = row["flow_type"]
-        if kind == "spending" and not include_bank_spending:
-            continue
-        if kind in {"buy", "sell", "fx", "corporate_action", "other"}:
-            continue
         flows.append(dict(day=_day(row["occurred_at"]), flow_type=kind, amount=amount,
                           provider=row["provider"], label=row["label"]))
     flows.sort(key=lambda item: (item["day"], item["flow_type"]))
@@ -93,14 +93,14 @@ def extract_flows(rows, *, include_bank_spending=False):
 
 
 def _price(series_map, symbol, day):
-    return close_on_or_after(series_map[symbol], day)[1]
+    return series_map[symbol]["closes"][day]
 
 
 def _mark(holdings, cash, series_map, day):
     value = cash
     for symbol, units in holdings.items():
         if units:
-            value += units * close_on_or_before(series_map[symbol], day)[1]
+            value += units * series_map[symbol]["closes"][day]
     return value
 
 
@@ -144,14 +144,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         raise PriceError("Missing price series")
     if not flows:
         raise ValueError("No funding history")
+    if as_of:
+        flows = [item for item in flows if item["day"] <= as_of]
+        if not flows:
+            raise ValueError("No funding history by requested date")
     start = min(item["day"] for item in flows)
-    end = as_of or max(max(item["day"] for item in flows),
-                       max(prices[symbols[0]]["closes"]))
-    days = calendar({symbol: prices[symbol] for symbol in symbols}, start, end)
-    total_return = all(prices[symbol]["kind"] in {"total_return", "cash"} for symbol in symbols)
+    end = as_of or min(max(item["closes"]) for item in prices.values())
+    days = calendar(prices, start, end)
     by_day = {}
     for item in flows:
-        by_day.setdefault(item["day"], []).append(item)
+        index = bisect_left(days, item["day"])
+        if index == len(days) or (days[index] - item["day"]).days > 5:
+            raise PriceError("No common execution close within five days of funding")
+        by_day.setdefault(days[index], []).append(item)
 
     holdings = {symbol: ZERO for symbol in symbols}
     cash = ZERO
@@ -166,43 +171,21 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         ctx.prec = 48
         prev_nav = None
         for day in days:
-            marked_before = _mark(holdings, cash, prices, day) if prev_nav is not None else None
             day_flows = by_day.get(day, [])
-            # Apply flows dated on non-trading days on the next priced day.
-            if day == days[0]:
-                for earlier, items in by_day.items():
-                    if earlier < day:
-                        day_flows = items + day_flows
             external = ZERO
-            income = ZERO
-            costs = ZERO
             for item in day_flows:
-                kind, amount = item["flow_type"], item["amount"]
-                if kind == "deposit" or (kind == "transfer" and amount > 0):
-                    cash += abs(amount)
-                    external += abs(amount)
-                    contributed += abs(amount)
-                    investor.append((day, -abs(amount)))
-                elif kind == "withdrawal" or kind == "spending" or (kind == "transfer" and amount < 0):
-                    need = abs(amount)
-                    cash -= need
-                    external -= need
-                    contributed -= need
-                    investor.append((day, need))
-                elif kind in {"dividend", "interest"}:
-                    income += amount
-                    # Total-return prices already include reinvested income.
-                    if strategy.reinvest_income and not total_return:
-                        cash += amount
-                elif kind == "fee":
-                    costs += abs(amount)
-                    cash -= abs(amount)
+                amount = abs(item["amount"])
+                signed = amount if item["flow_type"] == "deposit" else -amount
+                cash += signed
+                external += signed
+                contributed += signed
+                investor.append((item["day"], -signed))
             if cash < 0:
                 # Raise cash by selling pro-rata before rebalancing.
                 nav = _mark(holdings, ZERO, prices, day)
                 if nav <= 0:
                     raise ValueError("Strategy cannot fund the required withdrawal")
-                need = -cash
+                need = -cash / (1 - Decimal(strategy.cost_bps) / 10000)
                 for symbol in holdings:
                     price = _price(prices, symbol, day)
                     value = holdings[symbol] * price
@@ -231,8 +214,11 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
             if abs(cash) < Decimal("1e-10"):
                 cash = ZERO
             nav = _mark(holdings, cash, prices, day)
-            if prev_nav is not None and prev_nav > 0 and marked_before is not None:
-                twr_pairs.append((prev_nav, marked_before))
+            # End-of-day external flows are neutral. Execution costs stay in returns.
+            if prev_nav:
+                twr_pairs.append((prev_nav, nav - external))
+            elif external > 0:
+                twr_pairs.append((external, nav))
             prev_nav = nav
             navs.append(dict(date=day.isoformat(), nav=number(nav), cash=number(cash),
                              contributions=number(contributed),
@@ -284,9 +270,13 @@ BROKERS = frozenset({"trading212", "ibkr"})
 def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=0,
         as_of=None, include_bank_spending=False, include_bank_transfers=False, base=BASE):
     rows = cash_flows(db, base=base)
-    selected = rows if include_bank_transfers or include_bank_spending else [
-        row for row in rows if row["provider"] in BROKERS
-    ] or rows
+    if as_of:
+        rows = [row for row in rows if _day(row["occurred_at"]) <= as_of]
+    selected = [row for row in rows if row["provider"] in BROKERS]
+    if include_bank_transfers or include_bank_spending:
+        if selected and len(selected) != len(rows):
+            raise ValueError("Reconcile bank and broker transfers before combining accounts")
+        selected = rows
     flows = extract_flows(selected, include_bank_spending=include_bank_spending)
     strategy = Strategy(weights=weights, rebalance=rebalance, cost_bps=cost_bps)
     bench = Strategy(weights={benchmark: Decimal(1)}, rebalance=rebalance, cost_bps=cost_bps)
@@ -308,7 +298,7 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         benchmark_twr=right["metrics"]["twr"],
     )
     return BacktestResult(
-        as_of=(as_of or date.fromisoformat(left["series"][-1]["date"])).isoformat(),
+        as_of=left["series"][-1]["date"],
         currency=base, strategy=left, benchmark=right, comparison=comparison,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),

@@ -2,7 +2,6 @@
 
 import csv
 import json
-import os
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -58,10 +57,6 @@ class PriceError(ValueError):
     pass
 
 
-def offline():
-    return bool(os.environ.get("CI") or os.environ.get("ALPHOLIO_OFFLINE"))
-
-
 def _series(symbol, currency, kind, closes):
     parsed = {}
     for day, close in closes.items():
@@ -92,11 +87,13 @@ def load_csv(path, *, currency=BASE):
     with Path(path).open(newline="") as source:
         for row in csv.DictReader(source):
             symbol = row["symbol"].strip()
-            if row.get("currency", currency) != currency:
+            if row.get("currency") != currency:
                 raise PriceError("Price currency must match the GBP base")
-            item = series.setdefault(symbol, dict(currency=currency, kind=row.get("kind") or "total_return",
+            item = series.setdefault(symbol, dict(currency=currency, kind=row.get("kind") or "unknown",
                                                   closes={}))
             day = date.fromisoformat(row["date"])
+            if item["kind"] != (row.get("kind") or "unknown"):
+                raise PriceError("Mixed return conventions")
             if day in item["closes"]:
                 raise PriceError("Duplicate quote")
             item["closes"][day] = Decimal(row["close"])
@@ -106,9 +103,11 @@ def load_csv(path, *, currency=BASE):
 
 def load_cache(path):
     data = json.loads(Path(path).read_text())
-    return {symbol: _series(symbol, item["currency"], item.get("kind") or "total_return",
+    if data.get("version") != 2:
+        raise PriceError("Rebuild legacy price cache from verified GBP returns")
+    return {symbol: _series(symbol, item["currency"], item.get("kind") or "unknown",
                             item["closes"])
-            for symbol, item in data.items()}
+            for symbol, item in data["series"].items()}
 
 
 def save_cache(path, series):
@@ -117,82 +116,34 @@ def save_cache(path, series):
                                     for day, close in item["closes"].items()})
                for symbol, item in series.items()}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True))
-
-
-def fetch_live(symbols, *, currency=BASE):
-    if offline():
-        raise PriceError("Live price fetch is disabled")
-    import httpx
-
-    series = {}
-    for symbol in symbols:
-        if symbol == "CASH":
-            continue
-        ticker = symbol.lower() + (".uk" if currency == "GBP" and "." not in symbol else "")
-        url = f"https://stooq.com/q/d/l/?s={ticker}&i=d"
-        response = httpx.get(url, timeout=20, follow_redirects=False)
-        response.raise_for_status()
-        closes = {}
-        reader = csv.DictReader(response.text.splitlines())
-        for row in reader:
-            if not row.get("Date") or not row.get("Close"):
-                continue
-            closes[date.fromisoformat(row["Date"])] = Decimal(row["Close"])
-        series[symbol] = _series(symbol, currency, "total_return", closes)
-    if "CASH" in symbols:
-        days = sorted({day for item in series.values() for day in item["closes"]})
-        series["CASH"] = _series("CASH", currency, "cash", {day: Decimal(1) for day in days})
-    return series
+    Path(path).write_text(json.dumps(dict(version=2, series=payload), indent=2, sort_keys=True))
 
 
 def load_prices(*, symbols, csv_path=None, cache_path=None, live=False, currency=BASE):
+    """Require an explicit return convention. Historical live caches lack provenance."""
+    if live:
+        raise PriceError("Live quotes have no verified return convention. Supply GBP total returns.")
     if csv_path:
         series = load_csv(csv_path, currency=currency)
     elif cache_path and Path(cache_path).is_file():
         series = load_cache(cache_path)
-    elif live:
-        series = fetch_live(symbols, currency=currency)
-        if cache_path:
-            save_cache(cache_path, series)
     else:
-        series = load_fixture()
-    missing = [symbol for symbol in symbols if symbol not in series]
-    if missing:
-        if live and not csv_path:
-            extra = fetch_live(missing, currency=currency)
-            series.update(extra)
-            missing = [symbol for symbol in symbols if symbol not in series]
-        if missing:
-            raise PriceError("Missing price series")
-    return {symbol: series[symbol] for symbol in symbols}
-
-
-def close_on_or_after(series, day, *, limit=5):
-    dates = sorted(series["closes"])
-    for stamp in dates:
-        if stamp >= day:
-            if (stamp - day).days > limit:
-                raise PriceError("Missing execution price")
-            return stamp, series["closes"][stamp]
-    raise PriceError("No recent closing price")
-
-
-def close_on_or_before(series, day, *, limit=5):
-    chosen = None
-    for stamp in sorted(series["closes"]):
-        if stamp <= day:
-            chosen = stamp
-        else:
-            break
-    if chosen is None or (day - chosen).days > limit:
-        raise PriceError("No recent closing price")
-    return chosen, series["closes"][chosen]
+        raise PriceError("Configure PRICE_SERIES with GBP total-return history.")
+    if any(symbol not in series for symbol in symbols):
+        raise PriceError("Missing price series")
+    selected = {symbol: series[symbol] for symbol in symbols}
+    for symbol, item in selected.items():
+        if item["currency"] != BASE or item["kind"] != ("cash" if symbol == "CASH" else "total_return"):
+            raise PriceError("Expected explicit GBP total-return series or GBP cash")
+        if symbol == "CASH" and any(v != 1 for v in item["closes"].values()):
+            raise PriceError("Cash must be valued at par")
+    return selected
 
 
 def calendar(series_map, start, end):
-    days = sorted({day for item in series_map.values() for day in item["closes"]
-                   if start <= day <= end})
-    if not days:
-        raise PriceError("No prices in range")
+    """Compare portfolios only at closes shared by all instruments."""
+    common = set.intersection(*(set(item["closes"]) for item in series_map.values()))
+    days = sorted(day for day in common if start <= day <= end)
+    if not days or (end - days[-1]).days > 5:
+        raise PriceError("No recent common valuation date")
     return days

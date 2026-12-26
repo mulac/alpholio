@@ -17,9 +17,9 @@ def add_parser(commands):
     parser.add_argument("--benchmark", default="VWRL")
     parser.add_argument("--rebalance", default="on_flow", choices=("on_flow", "monthly", "never"))
     parser.add_argument("--cost-bps", type=int, default=0)
-    parser.add_argument("--prices", type=Path, help="CSV with date,symbol,currency,close")
+    parser.add_argument("--prices", type=Path, help="CSV with date,symbol,currency,close,kind")
     parser.add_argument("--cache", type=Path, help="JSON price cache")
-    parser.add_argument("--live", action="store_true", help="Fetch missing prices when online")
+    parser.add_argument("--live", action="store_true", help="Unsupported until quote semantics are verified")
     parser.add_argument("--as-of", type=date.fromisoformat)
     parser.add_argument("--include-bank-spending", action="store_true")
     parser.add_argument("--include-bank-transfers", action="store_true")
@@ -29,8 +29,8 @@ def add_parser(commands):
 def run_cli(settings, args):
     prepare_storage(settings)
     weights = parse_weights(args.weights)
-    symbols = tuple(dict.fromkeys([*weights, args.benchmark.upper(), "CASH"]))
-    prices = load_prices(symbols=symbols, csv_path=args.prices, cache_path=args.cache,
+    symbols = tuple(dict.fromkeys([*weights, args.benchmark.upper()]))
+    prices = load_prices(symbols=symbols, csv_path=args.prices or settings.price_series, cache_path=args.cache or settings.price_cache,
                          live=args.live)
     db = connect(settings.db)
     try:
