@@ -146,8 +146,9 @@ Monzo CSV and reports new versus duplicate rows without writing.
 `POST /api/cashflows` adds a manual cash flow. `PATCH /api/cashflows/<id>`
 toggles exclude or updates a note. `DELETE /api/cashflows/<id>` removes a
 manual row. `POST /api/cashflows/detect-transfers` persists internal-transfer
-pairs. `POST /api/prices/refresh` reloads cached quotes and reports offline
-errors without crashing. Mutations check Origin and never write sample data.
+pairs. `POST /api/prices/refresh` reloads cached quotes from the earliest cash-flow
+date (or 2019-01-01) through today and reports offline errors without crashing.
+`GET /api/positions` returns current holdings, cash and total value. Mutations check Origin and never write sample data.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
@@ -199,7 +200,11 @@ uv run --locked python main.py backtest --weights VWRL:0.6,VUSA:0.4 --benchmark 
 ```
 
 The default price source is a bundled deterministic fixture so the command and
-UI work offline. Point `--prices` or `PRICE_SERIES` at a CSV with
+UI work offline. After `POST /api/prices/refresh`, daily closes are stored in
+SQLite on the ledger volume and reused as `price_source: cache`. Live refresh
+tries Yahoo Finance v8 first (`VWRL` → `VWRL.L` and the other London tickers),
+then Stooq. Fixture prices remain an explicit last resort and are badged in the
+API and UI. Point `--prices` or `PRICE_SERIES` at a CSV with
 `date,symbol,currency,close` for real history. `--cache` / `PRICE_CACHE` reuse a
 JSON series. `--live` may fetch public quotes when online; tests never do.
 Bank spending is excluded unless `--include-bank-spending` is set. Broker

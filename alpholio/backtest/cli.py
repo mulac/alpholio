@@ -30,10 +30,10 @@ def run_cli(settings, args):
     prepare_storage(settings)
     weights = parse_weights(args.weights)
     symbols = tuple(dict.fromkeys([*weights, args.benchmark.upper(), "CASH"]))
-    prices = load_prices(symbols=symbols, csv_path=args.prices, cache_path=args.cache,
-                         live=args.live)
     db = connect(settings.db)
     try:
+        prices = load_prices(symbols=symbols, csv_path=args.prices, cache_path=args.cache,
+                             live=args.live, db=db)
         result = run(db, prices, weights=weights, benchmark=args.benchmark.upper(),
                      rebalance=args.rebalance, cost_bps=args.cost_bps, as_of=args.as_of,
                      include_bank_spending=args.include_bank_spending,

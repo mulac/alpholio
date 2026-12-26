@@ -22,7 +22,7 @@ from alpholio.assets import (
 )
 from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
 from alpholio.backtest.metrics import parse_cpi
-from alpholio.backtest.prices import PriceError, load_prices, price_status, refresh_prices
+from alpholio.backtest.prices import PriceError, price_status, refresh_prices, resolve_prices
 from alpholio.connection_actions import (
     public_connections,
     save_oauth_meta,
@@ -43,7 +43,7 @@ from alpholio.export import backtest_json, cashflows_csv
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
-from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.manual import ManualError, add_cashflow, delete_cashflow, patch_cashflow
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
 from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
@@ -143,10 +143,31 @@ def _cache_path(settings):
     return settings.db.parent / "price-cache.json"
 
 
-def _prices(settings, symbols, live=False):
-    cache = settings.price_cache
+def _prices(settings, symbols, live=False, db=None):
+    cache = _cache_path(settings)
     csv_path = settings.price_series
-    return load_prices(symbols=symbols, csv_path=csv_path, cache_path=cache, live=live)
+    owned = False
+    if db is None:
+        prepare_storage(settings)
+        db = connect(settings.db)
+        owned = True
+    try:
+        series, source = resolve_prices(
+            symbols=symbols, csv_path=csv_path,
+            cache_path=cache if cache.is_file() else None,
+            live=live, db=db,
+        )
+        return series, source
+    finally:
+        if owned:
+            db.close()
+
+
+def _requested_as_of(raw):
+    if raw:
+        return date.fromisoformat(raw)
+    from alpholio.planning import london_today
+    return london_today()
 
 
 def request_origin(handler):
@@ -345,7 +366,13 @@ def handler_for(status):
                         payload = price_status(
                             csv_path=status.settings.price_series,
                             cache_path=cache if cache.is_file() else None,
+                            db=None if sample else db,
                         )
+                        payload["sample"] = sample
+                        self._send(200, _json(payload), "application/json")
+                        return
+                    if path == "/api/positions":
+                        payload = current_positions(db)
                         payload["sample"] = sample
                         self._send(200, _json(payload), "application/json")
                         return
@@ -357,13 +384,16 @@ def handler_for(status):
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices = _prices(status.settings, symbols, live=live)
+                        prices, source = _prices(status.settings, symbols, live=live, db=db)
+                        requested = _requested_as_of(as_of)
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
-                                     as_of=date.fromisoformat(as_of) if as_of else None,
-                                     real=_real(query), cpi=_cpi(query))
+                                     as_of=requested,
+                                     real=_real(query), cpi=_cpi(query),
+                                     price_source=source)
                         payload = result.as_dict()
                         payload["sample"] = sample
+                        payload["price_source"] = source
                         self._send(200, _json(payload), "application/json")
                         return
                     if path == "/api/presets":
@@ -387,13 +417,16 @@ def handler_for(status):
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices = _prices(status.settings, symbols, live=live)
+                        prices, source = _prices(status.settings, symbols, live=live, db=db)
+                        requested = _requested_as_of(as_of)
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
-                                     as_of=date.fromisoformat(as_of) if as_of else None,
-                                     real=_real(query), cpi=_cpi(query))
+                                     as_of=requested,
+                                     real=_real(query), cpi=_cpi(query),
+                                     price_source=source)
                         payload = result.as_dict()
                         payload["sample"] = sample
+                        payload["price_source"] = source
                         self._send(200, backtest_json(payload), "application/json", extra={
                             "Content-Disposition": 'attachment; filename="alpholio-backtest.json"',
                         })
@@ -540,13 +573,16 @@ def handler_for(status):
             symbols = ["CASH"]
             for spec in specs:
                 symbols.extend(spec["weights"])
-            prices = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live)
+            prices, source = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db)
+            requested = _requested_as_of(as_of)
             payload = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
-                as_of=date.fromisoformat(as_of) if as_of else None,
+                as_of=requested,
                 real=_real(query, body), cpi=_cpi(query, body),
+                price_source=source,
             )
             payload["sample"] = sample
+            payload["price_source"] = source
             self._send(200, _json(payload), "application/json")
 
         def _open_ledger(self, sample):
@@ -691,7 +727,8 @@ def handler_for(status):
                 return
 
             def prices_loader(symbols):
-                return _prices(status.settings, symbols, live=False)
+                series, _source = _prices(status.settings, symbols, live=False)
+                return series
 
             payload, code = handle_rpc(status.settings, message, prices_loader)
             if payload is None:
@@ -839,7 +876,20 @@ def handler_for(status):
                 # Sample preview can still refresh the host cache; it does not write the ledger.
                 pass
             cache = _cache_path(status.settings)
-            result = refresh_prices(cache_path=cache)
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                extra = payload.get("tickers") or payload.get("symbols")
+                symbols = None
+                if extra:
+                    if isinstance(extra, str):
+                        symbols = tuple(item.strip().upper() for item in extra.split(",") if item.strip())
+                    else:
+                        symbols = tuple(str(item).strip().upper() for item in extra)
+                    symbols = tuple(dict.fromkeys([*(symbols or ()), "VWRL", "VUSA", "CASH"]))
+                result = refresh_prices(symbols=symbols, cache_path=cache, db=db)
+            finally:
+                db.close()
             code = 200 if result.get("ok") or result.get("error") else 200
             self._send(code, _json(result), "application/json")
 
