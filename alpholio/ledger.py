@@ -16,7 +16,8 @@ def _rows(db, sql, params=()):
     return db.execute(sql, params).fetchall()
 
 
-def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE):
+def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
+               flow_type=None, start=None, end=None, limit=None):
     sql = """
         SELECT a.provider, a.label, e.external_id, e.kind, e.occurred_at, e.amount,
                e.currency, e.instrument, e.quantity, d.status, d.description,
@@ -38,22 +39,33 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE):
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY e.occurred_at, a.provider, a.label, e.external_id"
     flows = []
+    start_day = start.isoformat() if hasattr(start, "isoformat") else start
+    end_day = end.isoformat() if hasattr(end, "isoformat") else end
     for row in _rows(db, sql, params):
         (prov, acct, external_id, kind, occurred_at, amount, currency, instrument,
          quantity, status, description, category, fx_to_base, stored_type) = row
-        flow_type = stored_type or classify(prov, kind, amount, category, description)
+        classified = stored_type or classify(prov, kind, amount, category, description)
+        if flow_type and classified != flow_type:
+            continue
+        day = datetime.fromisoformat(occurred_at).astimezone(LONDON).date().isoformat()
+        if start_day and day < str(start_day)[:10]:
+            continue
+        if end_day and day > str(end_day)[:10]:
+            continue
         amount_d = Decimal(amount)
         fx = Decimal(fx_to_base) if fx_to_base else None
         amount_base = to_base(amount_d, currency, fx, base=base)
         flows.append(dict(
             provider=prov, label=acct, external_id=external_id, kind=kind,
-            flow_type=flow_type, occurred_at=occurred_at, amount=amount,
+            flow_type=classified, occurred_at=occurred_at, amount=amount,
             currency=currency, fx_to_base=fx_to_base or ("1" if currency == base else None),
             amount_base=None if amount_base is None else number(amount_base),
             instrument=instrument, quantity=quantity, status=status or "posted",
             description=description, category=category,
-            external_base=None if amount_base is None else number(signed_external(flow_type, amount_base)),
+            external_base=None if amount_base is None else number(signed_external(classified, amount_base)),
         ))
+    if limit:
+        flows = flows[-int(limit):]
     return flows
 
 
@@ -144,6 +156,13 @@ def overview(db, configured=()):
         by_type[flow["flow_type"]] += Decimal(flow["amount_base"])
         if flow["external_base"] is not None:
             net += Decimal(flow["external_base"])
+    deposits = by_type.get("deposit", Decimal(0))
+    withdrawals = by_type.get("withdrawal", Decimal(0))
+    funding = any(
+        flow["flow_type"] in {"deposit", "withdrawal", "transfer"} and flow["amount_base"] is not None
+        for flow in flows
+    )
+    savings_rate = None if deposits == 0 else number(net / deposits)
     return dict(
         base_currency=BASE,
         accounts=accounts,
@@ -154,4 +173,11 @@ def overview(db, configured=()):
         by_type={kind: number(amount) for kind, amount in sorted(by_type.items())},
         monthly=breakdown(flows, grain="month"),
         annual=breakdown(flows, grain="year"),
+        has_funding=funding,
+        savings=dict(
+            deposits=number(deposits),
+            withdrawals=number(withdrawals),
+            net_inflow=number(net),
+            savings_rate=savings_rate,
+        ),
     )

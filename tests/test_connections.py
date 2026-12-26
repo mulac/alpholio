@@ -179,6 +179,7 @@ class ConnectionHttpTests(unittest.TestCase):
         page = raw.decode()
         self.assertIn("Connections", page)
         self.assertIn("Connect Monzo", page)
+        self.assertIn("Sample data", page)
         self.assertNotIn(ISA_SECRET, page)
 
     def test_existing_read_endpoints_still_work(self):
