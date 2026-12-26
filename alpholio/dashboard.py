@@ -23,7 +23,7 @@ nav a{color:var(--accent);text-decoration:none;padding:.45rem .6rem;border:1px s
 .card{background:var(--card);border:1px solid var(--line);padding:.8rem}
 .card strong{display:block;font-size:1.25rem}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
-table{border-collapse:collapse;width:100%;background:var(--card);min-width:36rem}
+table{border-collapse:collapse;width:100%;max-width:100%;background:var(--card);min-width:36rem}
 th,td{border-bottom:1px solid var(--line);padding:.4rem .45rem;text-align:left;vertical-align:top}
 th{font-size:.85rem;color:var(--muted);font-weight:600}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .pending{color:var(--muted)}
@@ -96,7 +96,9 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
   .desktop-table{display:none}
   .stack-cards{display:grid;gap:.6rem}
   input,select,textarea{width:100%}
+  input[type=checkbox],input[type=file]{width:auto;min-height:1.2rem}
   form label{flex:1 1 100%}
+  .check{flex:1 1 100%;align-items:center}
   h1{font-size:1.5rem}
 }
 @media (max-width: 400px){
@@ -585,6 +587,7 @@ async function confirmCsv(){
 }
 document.getElementById("csv-preview").onclick = ()=>previewCsv();
 document.getElementById("csv-form").addEventListener("submit", ev=>{ ev.preventDefault(); previewCsv(); });
+document.getElementById("csv-file").addEventListener("click", ()=>{ document.getElementById("csv-file").value = ""; });
 document.getElementById("csv-file").addEventListener("change", ()=>previewCsv());
 document.getElementById("csv-confirm").onclick = ()=>confirmCsv();
 document.getElementById("csv-cancel").onclick = ()=>{
