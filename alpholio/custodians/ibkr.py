@@ -99,6 +99,35 @@ REQUIRED_FLEX_SECTIONS = (
     ("CashTransactions", "Cash Transactions"),
 )
 
+PORTAL = "In Client Portal, edit the Flex Query"
+MISSING_ACCOUNT_INFO = (
+    "Flex Query is missing Account Information. " + PORTAL
+    + " and tick the Account Information section, including its Currency field."
+)
+MISSING_BASE_CURRENCY = (
+    "Account Information has no base currency. " + PORTAL
+    + " and tick the Currency field under Account Information."
+)
+MISSING_NAV = (
+    "Flex Query is missing Net Asset Value (NAV) in Base. " + PORTAL
+    + " and tick the Net Asset Value (NAV) in Base section with the Report Date, Cash and Total fields."
+)
+EMPTY_NAV = (
+    "Net Asset Value (NAV) in Base reports zero cash and zero total while positions are open. "
+    + PORTAL + " and tick the Cash and Total fields under Net Asset Value (NAV) in Base."
+)
+SHORT_PERIOD = (
+    "Flex Query period is only 1 day (LastBusinessDay). " + PORTAL
+    + " and set Period to Last 365 Calendar Days so history can be imported."
+)
+
+
+def required(row, field, what):
+    value = row.get(field)
+    if value is None or not value.strip():
+        raise FlexError(f"Missing {what} ({field}) in Flex {row.tag or 'statement'}")
+    return value
+
 
 def inspect_statement(body, *, account_id=None, timezone="Europe/London"):
     """Check a generated Flex statement for the sections Alpholio needs to sync."""
@@ -134,18 +163,25 @@ def inspect_statement(body, *, account_id=None, timezone="Europe/London"):
     try:
         start = date_of(statement.attrib["fromDate"])
         end = date_of(statement.attrib["toDate"])
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, FlexError):
         warnings.append("Statement period dates are missing or invalid.")
     if start and end:
         span = (end - start).days
-        if span <= 1:
-            warnings.append(
-                "Flex Query period is only 1 day (LastBusinessDay). "
-                "Set Period to Last 365 Calendar Days so history can be imported."
-            )
+        period = (statement.attrib.get("period") or "").replace(" ", "").lower()
+        if span <= 1 or period in {"lastbusinessday", "singleday"}:
+            warnings.append(SHORT_PERIOD)
     if missing:
         listed = ", ".join(missing)
-        return dict(ok=False, error="Flex Query is missing required sections: " + listed,
+        hints = []
+        if any(item.startswith("Account Information") for item in missing):
+            hints.append("tick Account Information (including Currency)")
+        if "Net Asset Value (NAV) in Base" in missing:
+            hints.append("tick Net Asset Value (NAV) in Base with Report Date, Cash and Total")
+        for label in ("Open Positions", "Trades", "Cash Transactions"):
+            if label in missing:
+                hints.append("tick " + label)
+        detail = ". " + PORTAL + " and " + "; ".join(hints) + "." if hints else ""
+        return dict(ok=False, error="Missing Flex sections: " + listed + detail,
                     missing=missing, warnings=warnings, sections=present,
                     from_date=None if start is None else start.isoformat(),
                     to_date=None if end is None else end.isoformat())
@@ -166,6 +202,8 @@ def inspect_statement(body, *, account_id=None, timezone="Europe/London"):
 
 
 def date_of(value):
+    if not value:
+        raise FlexError("Missing date in Flex statement")
     return datetime.strptime(value.replace("-", ""), "%Y%m%d").date()
 
 
@@ -182,15 +220,19 @@ def timestamp(value, zone):
 
 
 def money(row, field):
-    value = Decimal(row.attrib[field])
+    value = Decimal(required(row, field, "amount"))
     if not value.is_finite():
         raise FlexError("Non-finite monetary value")
     return value
 
 
 def rate(row, base):
-    if row.attrib["currency"] == base:
+    currency = required(row, "currency", "currency").strip()
+    if currency == base:
         return Decimal(1)
+    if not (row.get("fxRateToBase") or "").strip():
+        raise FlexError("Missing fxRateToBase for a non-base-currency " + (row.tag or "row")
+                        + ". " + PORTAL + " and tick fxRateToBase on that section.")
     value = money(row, "fxRateToBase")
     if value <= 0:
         raise FlexError("Missing or invalid conversion rate")
@@ -204,10 +246,29 @@ def instrument(row):
     return "IBKR:" + conid
 
 
+def detail_level(row):
+    return (row.get("levelOfDetail") or "").strip().upper()
+
+
+def closing_positions(holdings, end):
+    """Return summary rows. Lot rows are ignored when summary rows exist."""
+    rows = list(holdings)
+    for row in rows:
+        if row.tag != "OpenPosition" or date_of(required(row, "reportDate", "report date")) != end:
+            raise FlexError("Expected only closing positions")
+    summary = [row for row in rows if detail_level(row) in ("", "SUMMARY")]
+    if rows and not summary:
+        raise FlexError("Select summary positions only. " + PORTAL
+                        + " and set Open Positions Options to Summary.")
+    return summary
+
+
 def position(row, base):
-    if row.attrib["levelOfDetail"].upper() != "SUMMARY":
+    if detail_level(row) not in ("", "SUMMARY"):
         raise FlexError("Select summary positions only")
     fx = rate(row, base)
+    # IBKR positionValue is quantity x markPrice x multiplier, so option
+    # multipliers (typically 100) are already included. Do not multiply again.
     return Position(
         instrument=instrument(row), isin=row.get("isin") or None,
         quantity=money(row, "position"), value=money(row, "positionValue") * fx,
@@ -216,20 +277,57 @@ def position(row, base):
     )
 
 
+def trade_side(row):
+    """Return +1 for buys, -1 for sells.
+
+    IBKR writes cancellations as "BUY (Ca.)" / "SELL (Ca.)" with the quantity sign
+    reversed, and option exercises, assignments and expirations may omit buySell.
+    """
+    side = (row.get("buySell") or "").strip().upper()
+    if side.startswith("BUY") or side.startswith("SELL"):
+        direction = 1 if side.startswith("BUY") else -1
+        if "(CA" in side:
+            direction = -direction
+        return direction
+    if side:
+        raise FlexError("Unrecognised trade side (buySell)")
+    quantity = money(row, "quantity")
+    if quantity == 0:
+        raise FlexError("Trade has no buySell and zero quantity")
+    return 1 if quantity > 0 else -1
+
+
+def when(row):
+    for field in ("dateTime", "date", "tradeDate", "reportDate"):
+        value = (row.get(field) or "").strip()
+        if value:
+            return value
+    raise FlexError("Missing date on Flex " + (row.tag or "row"))
+
+
+def derived_id(row):
+    """Stable fallback key for rows that carry no transaction or trade ID."""
+    fields = ("conid", "symbol", "dateTime", "date", "tradeDate", "quantity", "netCash",
+              "amount", "cashTransfer", "buySell", "transactionType", "type", "direction",
+              "currency")
+    return "derived:" + "|".join((row.get(field) or "").strip() for field in fields)
+
+
 def event(row, base, zone):
     trade = row.tag == "Trade"
     action = row.tag == "CorporateAction"
     transfer = row.tag == "Transfer"
-    if trade and row.attrib["levelOfDetail"].upper() != "EXECUTION":
+    if trade and detail_level(row) not in ("", "EXECUTION"):
         raise FlexError("Select execution-level trades only")
-    if row.tag == "CashTransaction" and row.get("levelOfDetail", "DETAIL").upper() != "DETAIL":
+    if row.tag == "CashTransaction" and (row.get("levelOfDetail") or "DETAIL").upper() != "DETAIL":
         raise FlexError("Select detailed cash transactions only")
-    identity = row.get("transactionID") or (row.get("tradeID") if trade else None)
+    identity = (row.get("transactionID") or "").strip() or (
+        (row.get("tradeID") or "").strip() if trade else "")
     if not identity:
-        raise FlexError("Missing unique transaction identifier")
+        identity = derived_id(row)
     qty = None
     if trade:
-        direction = {"BUY": 1, "SELL": -1}[row.attrib["buySell"]]
+        direction = trade_side(row)
         qty = direction * abs(money(row, "quantity"))
         kind = "buy" if direction == 1 else "sell"
         if row.get("assetCategory") == "CASH":
@@ -256,7 +354,7 @@ def event(row, base, zone):
         amount = money(row, "amount")
     return Event(
         external_id=row.tag + ":" + identity, kind=kind,
-        occurred_at=timestamp(row.get("dateTime") or row.attrib["date"], zone),
+        occurred_at=timestamp(when(row), zone),
         amount=amount,
         currency=row.attrib["currency"], fx_to_base=rate(row, base),
         instrument=(instrument(row) if trade or action or qty
@@ -274,13 +372,13 @@ def parse(body, *, account_id=None, timezone="Europe/London", cursor=None):
             or root.get("type", "AF") != "AF"):
         raise FlexError("Expected exactly one Activity Flex statement")
     statement = statements[0]
-    account = statement.attrib["accountId"]
+    account = required(statement, "accountId", "account ID")
     if not account or (account_id and account != account_id) or any(
         item.get("accountId") not in (None, "", account) for item in statement.iter()
     ):
         raise FlexError("Unexpected account in statement")
-    start = date_of(statement.attrib["fromDate"])
-    end = date_of(statement.attrib["toDate"])
+    start = date_of(required(statement, "fromDate", "period start"))
+    end = date_of(required(statement, "toDate", "period end"))
     if end < start:
         raise FlexError("Invalid statement period")
     for section in ("AccountInformation", "OpenPositions", "Trades", "CashTransactions"):
@@ -288,28 +386,55 @@ def parse(body, *, account_id=None, timezone="Europe/London", cursor=None):
             raise FlexError("Duplicate statement section")
     info = statement.find("AccountInformation")
     if info is None:
-        raise FlexError("Include Account Information with base currency")
-    base = info.attrib["currency"]
+        raise FlexError(MISSING_ACCOUNT_INFO)
+    base = (info.attrib.get("currency") or "").strip()
+    if not base:
+        raise FlexError(MISSING_BASE_CURRENCY)
+    if statement.find("EquitySummaryInBase") is None:
+        raise FlexError(MISSING_NAV)
     navs = [n for n in statement.findall("./EquitySummaryInBase/EquitySummaryByReportDateInBase")
-            if date_of(n.attrib["reportDate"]) == end]
+            if date_of(required(n, "reportDate", "NAV report date")) == end]
+    if not navs:
+        raise FlexError(MISSING_NAV)
     if len(navs) != 1 or navs[0].get("currency", base) not in (base, "BASE_SUMMARY"):
         raise FlexError("Select one closing NAV in base currency")
     nav = navs[0]
+    if not (nav.get("total") or "").strip() or not (nav.get("cash") or "").strip():
+        raise FlexError("Closing NAV is missing Cash or Total. " + PORTAL
+                        + " and tick the Cash and Total fields under Net Asset Value (NAV) in Base.")
     cash, total = money(nav, "cash"), money(nav, "total")
     parts = tuple(BalancePart(component=name, kind="accrual", name=name, amount=money(nav, name))
                   for name in ("interestAccruals", "dividendAccruals") if nav.get(name))
     holdings = statement.find("OpenPositions")
     if holdings is None:
         raise FlexError("Include Open Positions")
-    if any(row.tag != "OpenPosition" or date_of(row.attrib["reportDate"]) != end for row in holdings):
-        raise FlexError("Expected only closing positions")
-    positions = tuple(position(row, base) for row in holdings)
+    positions = tuple(position(row, base) for row in closing_positions(holdings, end))
+    if cash == 0 and total == 0 and any(item.value != 0 for item in positions):
+        raise FlexError(EMPTY_NAV)
     events = []
     for section, tag in [("Trades", "Trade"), ("CashTransactions", "CashTransaction")]:
         rows = statement.find(section)
         if rows is None or any(row.tag != tag for row in rows):
-            raise FlexError("Include both execution and cash history sections")
-        events.extend(event(row, base, zone) for row in rows)
+            raise FlexError("Include both execution and cash history sections (tick Trades and "
+                            "Cash Transactions in the Flex query)")
+        kept = list(rows)
+        if tag == "Trade" and any(detail_level(row) == "EXECUTION" for row in rows):
+            # Order or closed-lot rows repeat the same fills; keep executions only.
+            kept = [row for row in rows if detail_level(row) in ("", "EXECUTION")]
+        parsed = [event(row, base, zone) for row in kept]
+        # Rows without an IBKR ID get a content key; number identical repeats in
+        # document order so two genuine identical fills stay distinct, while an
+        # overlapping re-sync of the same rows produces the same keys.
+        repeats = {}
+        numbered = []
+        for item in parsed:
+            if ":derived:" in item.external_id:
+                n = repeats.get(item.external_id, 0)
+                repeats[item.external_id] = n + 1
+                if n:
+                    item = item.model_copy(update=dict(external_id=f"{item.external_id}#{n + 1}"))
+            numbered.append(item)
+        events.extend(numbered)
 
     for section, tag in [("CorporateActions", "CorporateAction"), ("Transfers", "Transfer")]:
         for row in statement.findall("./" + section + "/*"):
