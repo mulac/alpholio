@@ -1,5 +1,6 @@
 """Historical price series from fixtures, CSV, cache, or optional live fetch."""
 
+import bisect
 import csv
 import json
 import os
@@ -176,7 +177,8 @@ def _series(symbol, currency, kind, closes):
         parsed[stamp] = value
     if not parsed:
         raise PriceError("Empty price series")
-    return dict(symbol=symbol, currency=currency, kind=kind, closes=parsed)
+    return dict(symbol=symbol, currency=currency, kind=kind, closes=parsed,
+                _dates=sorted(parsed))
 
 
 CORE_SYMBOLS = ("VWRL", "VUSA", "VWRP", "VUAG", "IGLT", "SGLN", "CSH2")
@@ -193,7 +195,23 @@ def _canonical_symbol(symbol):
     return raw
 
 
-def load_fixture(symbols=None):
+def _macro_snapshot(macro=None, cache_path=None):
+    if macro is not None:
+        return macro
+    from alpholio.macro import load_macro
+    return load_macro(cache_path=cache_path)
+
+
+def _cash_series(days, *, macro=None, cache_path=None, source=None):
+    from alpholio.macro import cash_series
+    item = cash_series(days, _macro_snapshot(macro, cache_path))
+    if source:
+        item["source"] = source
+    item["_dates"] = sorted(item["closes"])
+    return item
+
+
+def load_fixture(symbols=None, *, macro=None, cache_path=None):
     wanted = tuple(_canonical_symbol(symbol) for symbol in (symbols or tuple(FIXTURE)))
     missing = [symbol for symbol in wanted if symbol not in FIXTURE]
     if missing:
@@ -207,10 +225,8 @@ def load_fixture(symbols=None):
                                  FIXTURE[symbol]["closes"])
         days = sorted(series[symbol]["closes"]) if days is None else days
     if "CASH" in wanted:
-        from alpholio.macro import cash_series, load_macro
         calendar_days = days or [date.fromisoformat(day) for day in FIXTURE["CASH"]["closes"]]
-        series["CASH"] = cash_series(calendar_days, load_macro())
-        series["CASH"]["source"] = "fixture"
+        series["CASH"] = _cash_series(calendar_days, macro=macro, cache_path=cache_path, source="fixture")
     return {symbol: series[symbol] for symbol in wanted}
 
 
@@ -247,7 +263,7 @@ def save_cache(path, series):
     Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True))
 
 
-def fetch_stooq(symbols, *, currency=BASE):
+def fetch_stooq(symbols, *, currency=BASE, macro=None, cache_path=None):
     if offline():
         raise PriceError("Live price fetch is disabled")
     import httpx
@@ -271,13 +287,12 @@ def fetch_stooq(symbols, *, currency=BASE):
         series[symbol] = item
     if "CASH" in symbols or "BOE_CASH" in symbols:
         days = sorted({day for item in series.values() for day in item["closes"]})
-        from alpholio.macro import cash_series, load_macro
-        series["CASH"] = cash_series(days, load_macro())
-        series["CASH"]["source"] = "stooq"
+        series["CASH"] = _cash_series(days, macro=macro, cache_path=cache_path, source="stooq")
     return series
 
 
-def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None):
+def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None,
+               macro=None, cache_path=None):
     """Yahoo Finance first, Stooq second. Fixture is never used here."""
     if offline():
         raise PriceError("Live price fetch is disabled")
@@ -287,10 +302,11 @@ def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None):
     start = start or date_cls(2019, 1, 1)
     end = end or date_cls.today()
     try:
-        series = fetch_yahoo(symbols, start=start, end=end, currency=currency, getter=getter)
+        series = fetch_yahoo(symbols, start=start, end=end, currency=currency, getter=getter,
+                             macro=macro, cache_path=cache_path)
         source = "yahoo"
     except Exception:
-        series = fetch_stooq(symbols, currency=currency)
+        series = fetch_stooq(symbols, currency=currency, macro=macro, cache_path=cache_path)
         source = "stooq"
     for item in series.values():
         item.setdefault("source", source)
@@ -411,7 +427,8 @@ def _refresh_start(db):
     return min(stamp, floor)
 
 
-def refresh_prices(*, symbols=None, cache_path=None, currency=BASE, db=None, getter=None):
+def refresh_prices(*, symbols=None, cache_path=None, currency=BASE, db=None, getter=None,
+                   macro=None, macro_cache=None):
     """Refresh cached quotes. Network and offline failures stay in the payload."""
     wanted = tuple(_canonical_symbol(symbol) for symbol in (symbols or (*CORE_SYMBOLS, "CASH")))
     start = _refresh_start(db)
@@ -421,7 +438,8 @@ def refresh_prices(*, symbols=None, cache_path=None, currency=BASE, db=None, get
     try:
         if offline():
             raise PriceError("Live price fetch is disabled")
-        series = fetch_live(wanted, currency=currency, start=start, end=end, getter=getter)
+        series = fetch_live(wanted, currency=currency, start=start, end=end, getter=getter,
+                            macro=macro, cache_path=macro_cache)
         source = next((item.get("source") for item in series.values() if item.get("source")), "yahoo")
         if db is not None:
             from alpholio.market.cache import save_sqlite_prices
@@ -483,8 +501,29 @@ def _refresh_error(exc):
     return "Could not refresh market data"
 
 
+def _rebuild_cash(series, symbols, *, macro=None, cache_path=None, source=None):
+    if "CASH" not in symbols:
+        return series
+    days = sorted({
+        day
+        for symbol, item in series.items()
+        if symbol != "CASH"
+        for day in item.get("closes") or {}
+    })
+    if not days and series.get("CASH"):
+        days = sorted(series["CASH"]["closes"])
+    if not days:
+        return series
+    rebuilt = dict(series)
+    rebuilt["CASH"] = _cash_series(
+        days, macro=macro, cache_path=cache_path,
+        source=source or (series.get("CASH") or {}).get("source"),
+    )
+    return rebuilt
+
+
 def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, currency=BASE,
-                   db=None, getter=None):
+                   db=None, getter=None, macro=None, macro_cache=None):
     """Load prices and report the source actually used."""
     symbols = tuple(_canonical_symbol(symbol) for symbol in symbols)
     source = "fixture"
@@ -495,16 +534,22 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
     elif db is not None:
         from alpholio.market.cache import load_sqlite_prices, sqlite_has_symbols
         if sqlite_has_symbols(db, symbols):
-            series = load_sqlite_prices(db, symbols, currency=currency)
+            series = load_sqlite_prices(db, symbols, currency=currency, macro=macro,
+                                        cache_path=macro_cache)
             source = "cache"
     if not series and cache_path and Path(cache_path).is_file():
         loaded = load_cache(cache_path)
         loaded = {_canonical_symbol(symbol): item for symbol, item in loaded.items()}
-        if all(symbol in loaded for symbol in symbols):
+        needed = [symbol for symbol in symbols if symbol != "CASH"]
+        if needed and all(symbol in loaded for symbol in needed):
+            series = loaded
+            source = "cache"
+        elif all(symbol in loaded for symbol in symbols):
             series = loaded
             source = "cache"
     if not series and live:
-        series = fetch_live(symbols, currency=currency, getter=getter)
+        series = fetch_live(symbols, currency=currency, getter=getter, macro=macro,
+                            cache_path=macro_cache)
         source = next((item.get("source") for item in series.values() if item.get("source")), "yahoo")
         if db is not None:
             from alpholio.market.cache import save_sqlite_prices
@@ -512,15 +557,16 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
         if cache_path:
             save_cache(cache_path, series)
     if not series:
-        series = load_fixture()
+        series = load_fixture(macro=macro, cache_path=macro_cache)
         source = "fixture"
     missing = [symbol for symbol in symbols if symbol not in series]
     if missing and live and not csv_path:
-        extra = fetch_live(missing, currency=currency, getter=getter)
+        extra = fetch_live(missing, currency=currency, getter=getter, macro=macro,
+                           cache_path=macro_cache)
         series.update(extra)
         missing = [symbol for symbol in symbols if symbol not in series]
     if missing:
-        fixture = load_fixture()
+        fixture = load_fixture(macro=macro, cache_path=macro_cache)
         filled = False
         for symbol in missing:
             if symbol in fixture:
@@ -534,38 +580,47 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
         if filled and source == "cache":
             # Cached history missed a requested symbol; fixture filled the gap.
             source = "fixture"
+    series = _rebuild_cash(series, symbols, macro=macro, cache_path=macro_cache, source=source)
     return {symbol: series[symbol] for symbol in symbols}, source
 
 
 def load_prices(*, symbols, csv_path=None, cache_path=None, live=False, currency=BASE,
-                db=None, getter=None):
+                db=None, getter=None, macro=None, macro_cache=None):
     series, _source = resolve_prices(
         symbols=symbols, csv_path=csv_path, cache_path=cache_path, live=live,
-        currency=currency, db=db, getter=getter,
+        currency=currency, db=db, getter=getter, macro=macro, macro_cache=macro_cache,
     )
     return series
 
 
+def _dates(series):
+    dates = series.get("_dates")
+    if dates is None:
+        dates = sorted(series["closes"])
+        series["_dates"] = dates
+    return dates
+
+
 def close_on_or_after(series, day, *, limit=5):
-    dates = sorted(series["closes"])
-    for stamp in dates:
-        if stamp >= day:
-            if (stamp - day).days > limit:
-                raise PriceError("Missing execution price")
-            return stamp, series["closes"][stamp]
-    raise PriceError("No recent closing price")
+    dates = _dates(series)
+    index = bisect.bisect_left(dates, day)
+    if index >= len(dates):
+        raise PriceError("No recent closing price")
+    stamp = dates[index]
+    if (stamp - day).days > limit:
+        raise PriceError("Missing execution price")
+    return stamp, series["closes"][stamp]
 
 
 def close_on_or_before(series, day, *, limit=5):
-    chosen = None
-    for stamp in sorted(series["closes"]):
-        if stamp <= day:
-            chosen = stamp
-        else:
-            break
-    if chosen is None or (day - chosen).days > limit:
+    dates = _dates(series)
+    index = bisect.bisect_right(dates, day) - 1
+    if index < 0:
         raise PriceError("No recent closing price")
-    return chosen, series["closes"][chosen]
+    stamp = dates[index]
+    if (day - stamp).days > limit:
+        raise PriceError("No recent closing price")
+    return stamp, series["closes"][stamp]
 
 
 def calendar(series_map, start, end):

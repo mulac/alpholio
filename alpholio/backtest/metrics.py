@@ -15,39 +15,38 @@ def xirr(flows, *, guess=Decimal("0.1")):
             amount > 0 for _, amount in points):
         return None
     origin = min(day for day, _ in points)
-
-    def npv(rate):
-        total = Decimal(0)
-        for day, amount in points:
-            years = Decimal((day - origin).days) / Decimal(365)
-            total += amount / ((1 + rate) ** years)
-        return total
-
-    def derivative(rate):
-        total = Decimal(0)
-        for day, amount in points:
-            years = Decimal((day - origin).days) / Decimal(365)
+    prepared = [((day - origin).days / 365.0, float(amount)) for day, amount in points]
+    rate = float(guess)
+    for _ in range(64):
+        value = 0.0
+        slope = 0.0
+        for years, amount in prepared:
             if years:
-                total -= years * amount / ((1 + rate) ** (years + 1))
-        return total
-
+                base = 1.0 + rate
+                value += amount / (base ** years)
+                slope -= years * amount / (base ** (years + 1.0))
+            else:
+                value += amount
+        if slope == 0:
+            break
+        nxt = rate - value / slope
+        if nxt <= -0.999999:
+            nxt = (rate - 0.999999) / 2.0
+        if abs(nxt - rate) < 1e-12:
+            rate = nxt
+            break
+        rate = nxt
+    else:
+        value = 0.0
+        for years, amount in prepared:
+            value += amount / ((1.0 + rate) ** years) if years else amount
+        if abs(value) >= 1e-8:
+            return None
+    if rate <= -0.999999:
+        return None
     with localcontext() as ctx:
         ctx.prec = 48
-        rate = guess
-        for _ in range(64):
-            value = npv(rate)
-            slope = derivative(rate)
-            if slope == 0:
-                break
-            nxt = rate - value / slope
-            if nxt <= Decimal("-0.999999"):
-                nxt = (rate + Decimal("-0.999999")) / 2
-            if abs(nxt - rate) < Decimal("1e-12"):
-                return +nxt
-            rate = nxt
-        if abs(npv(rate)) < Decimal("1e-8"):
-            return +rate
-    return None
+        return +Decimal(str(rate))
 
 
 def twr(values):

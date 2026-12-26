@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import csv
 import json
 import os
@@ -264,19 +265,33 @@ def load_macro(*, cache_path=None, live=False, getter=None):
             snapshot = fetch_live(getter=getter)
             if cache_path:
                 save_cache(cache_path, snapshot)
+            from alpholio.runtime_cache import bump_macro_generation
+            bump_macro_generation()
             return snapshot
         except Exception:
             pass
     if cache_path and cache_path.is_file():
         try:
+            from alpholio.runtime_cache import CACHE, file_stamp
+            stamp = file_stamp(cache_path)
+            cached = CACHE.get("macro", stamp)
+            if cached is not None:
+                return cached
             snapshot = load_cache(cache_path)
             snapshot["source"] = snapshot.get("source") or "cache"
             if snapshot["source"] == "ons+boe":
                 snapshot["source"] = "cache"
+            CACHE.set("macro", stamp, snapshot)
             return snapshot
         except (OSError, MacroError, json.JSONDecodeError, KeyError, ValueError):
             pass
-    return fallback_snapshot()
+    from alpholio.runtime_cache import CACHE
+    cached = CACHE.get("macro", ("fallback",))
+    if cached is not None:
+        return cached
+    snapshot = fallback_snapshot()
+    CACHE.set("macro", ("fallback",), snapshot)
+    return snapshot
 
 
 def refresh_macro(*, cache_path=None, getter=None):
@@ -286,6 +301,8 @@ def refresh_macro(*, cache_path=None, getter=None):
         snapshot = fetch_live(getter=getter)
         if cache_path:
             save_cache(cache_path, snapshot)
+        from alpholio.runtime_cache import bump_macro_generation
+        bump_macro_generation()
         status = macro_status(cache_path=cache_path, snapshot=snapshot)
         status["ok"] = True
         status["refreshed"] = True
@@ -350,6 +367,14 @@ def cpih_on(snapshot, day):
     return series[min(series)]
 
 
+def _bank_rate_days(snapshot):
+    days = snapshot.get("_bank_rate_days")
+    if days is None:
+        days = sorted(snapshot["bank_rate"])
+        snapshot["_bank_rate_days"] = days
+    return days
+
+
 def bank_rate_on(snapshot, day):
     """Bank Rate in percent for a calendar day. Holds the last published rate."""
     if isinstance(day, datetime):
@@ -357,10 +382,11 @@ def bank_rate_on(snapshot, day):
     series = snapshot["bank_rate"]
     if day in series:
         return series[day]
-    earlier = [stamp for stamp in series if stamp <= day]
-    if earlier:
-        return series[max(earlier)]
-    return series[min(series)]
+    days = _bank_rate_days(snapshot)
+    index = bisect.bisect_right(days, day) - 1
+    if index >= 0:
+        return series[days[index]]
+    return series[days[0]]
 
 
 def inflate_to(amount, day, as_of, snapshot):
@@ -409,11 +435,13 @@ def cash_closes(days, snapshot, *, start_value=Decimal(1)):
     closes[prev] = value
     with localcontext() as ctx:
         ctx.prec = 48
+        daily = Decimal(365)
+        hundred = Decimal(100)
         for day in ordered[1:]:
             cursor = prev
             while cursor < day:
-                rate = bank_rate_on(snapshot, cursor) / Decimal(100)
-                value *= 1 + rate / Decimal(365)
+                rate = bank_rate_on(snapshot, cursor) / hundred
+                value *= 1 + rate / daily
                 cursor += timedelta(days=1)
             closes[day] = value
             prev = day

@@ -58,6 +58,8 @@ def save_sqlite_prices(db, series, *, source):
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (source,),
         )
+    from alpholio.runtime_cache import bump_price_generation
+    bump_price_generation()
     return fetched
 
 
@@ -70,7 +72,7 @@ def sqlite_has_symbols(db, symbols):
     return all(symbol in present for symbol in wanted)
 
 
-def load_sqlite_prices(db, symbols, *, currency=BASE):
+def load_sqlite_prices(db, symbols, *, currency=BASE, macro=None, cache_path=None):
     ensure_price_tables(db)
     series = {}
     for symbol in symbols:
@@ -91,9 +93,8 @@ def load_sqlite_prices(db, symbols, *, currency=BASE):
         days = sorted({day for item in series.values() for day in item["closes"]})
         if not days:
             raise PriceError("Empty price series")
-        from alpholio.macro import cash_series, load_macro
-        series["CASH"] = cash_series(days, load_macro())
-        series["CASH"]["source"] = "cache"
+        from alpholio.backtest.prices import _cash_series
+        series["CASH"] = _cash_series(days, macro=macro, cache_path=cache_path, source="cache")
     missing = [symbol for symbol in symbols if symbol not in series]
     if missing:
         raise PriceError("Missing price series")

@@ -112,6 +112,9 @@ details.quiet summary{cursor:pointer;font-weight:600}
 .segmented{display:inline-flex;border:1px solid var(--line);background:var(--card);border-radius:999px;overflow:hidden}
 .segmented button{background:transparent;color:var(--ink);border:0;border-radius:0;min-height:2.5rem;padding:.4rem .9rem}
 .segmented button.active{background:var(--accent);color:var(--btnink)}
+.compare-busy{opacity:.58;transition:opacity .15s ease}
+.loading-dot{display:inline-block;width:.55rem;height:.55rem;border-radius:50%;background:var(--accent);margin-right:.4rem;animation:pulse 1s ease-in-out infinite;vertical-align:middle}
+@keyframes pulse{50%{opacity:.35}}
 .macro-strip{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;margin:.2rem 0 .8rem}
 .slider-pair{display:flex;flex-direction:column;gap:.25rem;min-width:12rem;flex:1 1 12rem}
 .slider-pair input[type=range]{width:100%;padding:0;min-height:2.2rem}
@@ -259,6 +262,10 @@ details.quiet summary{cursor:pointer;font-weight:600}
   </section>
   <section class="page" id="page-positions" data-page="positions" hidden>
     <div class="page-head"><h2>Positions</h2><p class="muted">Holdings, cash and weights in GBP. Foreign amounts stay in native currency until converted.</p></div>
+    <div class="actions">
+      <a class="export-link" id="export-positions" href="/api/export/positions.csv">Export CSV</a>
+      <a class="export-link" id="export-tax-positions" href="/api/export/tax-summary?download=1">Tax-Year Summary</a>
+    </div>
     <h3>Concentration</h3>
     <div id="concentration-cards" class="grid"></div>
     <h3>Currency exposure</h3>
@@ -268,7 +275,16 @@ details.quiet summary{cursor:pointer;font-weight:600}
   </section>
   <section class="page" id="page-ledger" data-page="ledger" hidden>
     <div class="page-head"><h2>Ledger</h2><p class="muted">Full transaction and cash-flow history. Search, filter and page through the book.</p></div>
-    <div class="actions"><a class="export-link" id="export-csv" href="/api/export/cashflows.csv">Export CSV</a></div>
+    <div class="actions">
+      <a class="export-link" id="export-csv" href="/api/export/ledger.csv">Export CSV</a>
+      <a class="export-link" id="export-tax" href="/api/export/tax-summary?download=1">Tax-Year Summary</a>
+    </div>
+    <details class="quiet" id="tax-year-panel">
+      <summary>UK tax-year totals</summary>
+      <p class="muted">ISA subscriptions versus the £20,000 allowance, with GIA and IBKR cash flows kept separate for Self Assessment. Tax years run from 6 April to 5 April.</p>
+      <p class="status-line muted" id="tax-year-status"></p>
+      <div id="tax-year-summary"></div>
+    </details>
     <div class="toolbar" id="ledger-filters">
       <label>Search <input id="ledger-search" type="search" placeholder="Description, ticker or account"></label>
       <label>Provider
@@ -705,7 +721,12 @@ async function load(){
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
   document.getElementById("savings-note").textContent = savings.savings_rate_note || "";
   renderMonthlySavings(overview.monthly_savings||{});
-  document.getElementById("export-csv").href = withSample("/api/export/cashflows.csv");
+  document.getElementById("export-csv").href = withSample("/api/export/ledger.csv");
+  const taxHref = withSample("/api/export/tax-summary?download=1");
+  document.getElementById("export-tax").href = taxHref;
+  document.getElementById("export-tax-positions").href = taxHref;
+  document.getElementById("export-positions").href = withSample("/api/export/positions.csv");
+  loadTaxSummary().catch(()=>{});
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
@@ -1024,6 +1045,47 @@ function renderProjection(body){
     ["Tax saved by ISA", gbp(tax.tax_saved)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
 }
+function setCompareBusy(on){
+  const status = document.getElementById("compare-status");
+  const table = document.getElementById("compare-table");
+  if(table) table.classList.toggle("compare-busy", !!on);
+  if(!status) return;
+  if(on){
+    status.className = "status-line muted";
+    status.innerHTML = "<span class=loading-dot aria-hidden=true></span>Updating comparison…";
+  }
+}
+async function loadTaxSummary(){
+  const host = document.getElementById("tax-year-summary");
+  const status = document.getElementById("tax-year-status");
+  if(!host) return;
+  if(status){ status.className = "status-line muted"; status.textContent = "Loading tax-year totals…"; }
+  try{
+    const data = await api(withSample("/api/export/tax-summary"));
+    const years = data.years || [];
+    if(!years.length){
+      host.innerHTML = "<p class=muted>No ISA or GIA cash flows yet.</p>";
+      if(status) status.textContent = "";
+      return;
+    }
+    host.innerHTML = "<div class=grid>"+years.slice().reverse().map(year=>{
+      const isa = year.isa || {}, gia = year.gia || {};
+      return "<article class=card><strong>"+esc(year.tax_year)+"</strong><div class=kv>"+
+        "<span>ISA subscribed</span><span>"+gbp(isa.contributions)+"</span>"+
+        "<span>ISA headroom</span><span>"+gbp(isa.remaining)+"</span>"+
+        "<span>ISA dividends</span><span>"+gbp(isa.dividends)+"</span>"+
+        "<span>GIA inflows</span><span>"+gbp(gia.inflows)+"</span>"+
+        "<span>GIA dividends</span><span>"+gbp(gia.dividends)+"</span>"+
+        "<span>GIA disposals</span><span>"+gbp(gia.disposals)+"</span>"+
+        "<span>Fees / FX</span><span>"+gbp(Number(isa.fees||0)+Number(isa.fx_fees||0)+Number(gia.fees||0)+Number(gia.fx_fees||0))+"</span>"+
+        "</div></article>";
+    }).join("")+"</div>";
+    if(status) status.textContent = (data.sample?"Sample data · ":"")+"Current tax year "+(data.current_tax_year||"—")+" · allowance "+gbp(data.allowance);
+  }catch(err){
+    host.innerHTML = "";
+    if(status){ status.className = "status-line err"; status.textContent = err.message || "Tax-year summary unavailable"; }
+  }
+}
 async function runCompare(){
   const status = document.getElementById("compare-status");
   const strategies = [...document.querySelectorAll("#strategy-editors input")].map(input=>({
@@ -1034,15 +1096,16 @@ async function runCompare(){
       strategies.push({name: input.getAttribute("data-name"), weights: input.value});
     });
   }
-  status.className = "status-line muted"; status.textContent = "Comparing…";
+  setCompareBusy(true);
   const realOn = realTerms || document.getElementById("compare-real").checked;
   const res = await fetch(withSample("/api/backtest/compare"), {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({strategies, sample: sampleMode, real: realOn, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
   });
   const body = await res.json();
-  if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
+  if(!res.ok){ setCompareBusy(false); status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
   showAsOfWarning(body);
+  setCompareBusy(false);
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
   const books = body.strategies.concat(body.actual_portfolio ? [body.actual_portfolio] : []);
   const names = body.strategies.map(s=>s.name);
@@ -1139,6 +1202,7 @@ async function syncAll(){
   }catch(err){ setStatus("sync-all-status", err.message, false); }
 }
 document.getElementById("run-compare").onclick = ()=>runCompare().catch(err=>{
+  setCompareBusy(false);
   document.getElementById("compare-status").innerHTML = "<span class=err>"+esc(err.message||"Compare failed")+"</span>";
 });
 document.getElementById("planner-form").addEventListener("submit", runPlanner);
@@ -1177,6 +1241,7 @@ document.getElementById("terms-toggle").addEventListener("click", ev=>{
   if(!button) return;
   setRealTerms(button.getAttribute("data-terms")==="real");
   if(!canBacktest()) return;
+  setCompareBusy(true);
   runBacktest();
   runCompare();
 });
@@ -1187,7 +1252,7 @@ document.getElementById("more-benchmarks").onclick = ()=>{
   button.textContent = moreBenchmarks ? "Fewer benchmarks" : "More benchmarks";
   const optional = document.getElementById("optional-editors");
   if(optional) optional.hidden = !moreBenchmarks;
-  if(canBacktest()) runCompare();
+  if(canBacktest()){ setCompareBusy(true); runCompare(); }
 };
 document.getElementById("real-terms").addEventListener("change", ()=>{
   setRealTerms(document.getElementById("real-terms").checked);
@@ -1291,8 +1356,10 @@ document.getElementById("ledger-prev").onclick = ()=>{ ledgerPage -= 1; renderLe
 document.getElementById("ledger-next").onclick = ()=>{ ledgerPage += 1; renderLedger(); };
 load().then(()=>{
   const status = document.getElementById("compare-status");
-  status.className = "status-line muted";
-  status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";
+  if(!canBacktest()){
+    status.className = "status-line muted";
+    status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";
+  }
   loadPresets().catch(()=>{});
   showPage(currentPage());
 }).catch(err=>{document.getElementById("cards").innerHTML="<p class=err>Ledger unavailable.</p>";});

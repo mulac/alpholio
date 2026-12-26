@@ -7,6 +7,7 @@ from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.macro import default_cache_path, load_macro
 from alpholio.planning import (
     contribution_pace,
     london_today,
@@ -220,7 +221,8 @@ def call_tool(settings, name, arguments, prices_loader):
                          rebalance=rebalance, cost_bps=cost_bps,
                          provider=arguments.get("provider"),
                          account=arguments.get("account"),
-                         price_source=source)
+                         price_source=source,
+                         macro=load_macro(cache_path=default_cache_path(settings.db)))
             payload = result.as_dict()
             payload["sample"] = sample
             if source:
@@ -312,6 +314,7 @@ def call_tool(settings, name, arguments, prices_loader):
                 as_of=day, price_source=source,
                 real=_truthy(arguments.get("real")),
                 provider=arguments.get("provider"), account=arguments.get("account"),
+                macro=load_macro(cache_path=default_cache_path(settings.db)),
             )
             payload["sample"] = sample
             if source:
