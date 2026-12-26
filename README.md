@@ -135,8 +135,11 @@ successful ingestion. A failed run stores the error class without response detai
 The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
-`/api/cashflows` and `/api/backtest` are read-only JSON. Keep the service on the
-tailnet. Do not publish the volume, token file or status page.
+`/api/cashflows` and `/api/backtest` are read-only JSON. Pass `sample=1` to
+preview an in-memory sample ledger without writing to SQLite. `POST /api/import/csv`
+accepts Trading 212, IBKR and Monzo CSV exports. `POST /mcp` and `POST /mcp/`
+serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
+service on the tailnet. Do not publish the volume, token file or status page.
 
 Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
 `isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
@@ -190,6 +193,22 @@ not double-counted.
 The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
 versus benchmark terminals. Fixture prices are total-return series in GBP.
+
+The dashboard draws interactive SVG charts for contributions versus strategy
+and benchmark, underwater drawdown, and monthly cash flow. Preset chips run
+`100% VWRL`, `60/40 VWRL/VUSA`, `100% S&P 500 (VUSA)` and equal-weight with
+one tap. If the ledger has no funding yet, **Preview with sample portfolio**
+loads 24 months of invented ISA, Invest, IBKR and Monzo history in memory.
+A **Sample data** banner stays visible until you exit preview.
+
+Import historical CSVs from the dashboard: Trading 212 activity exports, IBKR
+Activity Statement CSV (`Deposits & Withdrawals`, `Dividends`, `Trades`) and
+Monzo transaction CSV. Preview with `dry_run` first. Re-importing the same
+file is idempotent. Uploads are capped at 10 MB and require a matching Origin.
+
+Read-only MCP tools at `/mcp` and `/mcp/`: `portfolio_overview`,
+`list_cashflows`, `run_backtest` and `provider_status`. The endpoint never
+returns secrets or tokens and never writes to the ledger.
 
 ## Offline checks
 

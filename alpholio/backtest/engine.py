@@ -234,22 +234,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
             if prev_nav is not None and prev_nav > 0 and marked_before is not None:
                 twr_pairs.append((prev_nav, marked_before))
             prev_nav = nav
+            level = Decimal(1)
+            if twr_pairs:
+                start, finish = twr_pairs[-1]
+                prior = Decimal(navs[-1]["index"]) if navs else Decimal(1)
+                level = prior * (finish / start) if start > 0 else prior
             navs.append(dict(date=day.isoformat(), nav=number(nav), cash=number(cash),
-                             contributions=number(contributed),
+                             contributions=number(contributed), index=number(level),
                              holdings={symbol: number(units) for symbol, units in holdings.items()}))
             peak_index.append(nav)
 
         terminal = _mark(holdings, cash, prices, days[-1])
         investor.append((days[-1], terminal))
-        index = []
-        level = Decimal(1)
-        if navs:
-            index.append(level)
-            for pair in twr_pairs:
-                start, finish = pair
-                if start > 0:
-                    level *= finish / start
-                index.append(level)
+        index = [Decimal(point["index"]) for point in navs] or [Decimal(1)]
         metrics = dict(
             terminal_value=number(terminal),
             net_contributions=number(contributed),
@@ -307,11 +304,31 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         strategy_twr=left["metrics"]["twr"],
         benchmark_twr=right["metrics"]["twr"],
     )
+    series = []
+    bench_by_day = {point["date"]: point for point in right["series"]}
+    peak = None
+    bench_peak = None
+    for point in left["series"]:
+        level = Decimal(point.get("index") or point["nav"])
+        peak = level if peak is None or level > peak else peak
+        drawdown = (level / peak - 1) if peak else Decimal(0)
+        bench = bench_by_day.get(point["date"]) or {}
+        bench_nav = Decimal(bench["nav"]) if bench.get("nav") is not None else None
+        bench_level = Decimal(bench["index"]) if bench.get("index") is not None else bench_nav
+        if bench_level is not None:
+            bench_peak = bench_level if bench_peak is None or bench_level > bench_peak else bench_peak
+        bench_dd = (bench_level / bench_peak - 1) if bench_level is not None and bench_peak else None
+        series.append(dict(
+            point,
+            benchmark_nav=None if bench_nav is None else number(bench_nav),
+            drawdown=number(drawdown),
+            benchmark_drawdown=None if bench_dd is None else number(bench_dd),
+        ))
     return BacktestResult(
         as_of=(as_of or date.fromisoformat(left["series"][-1]["date"])).isoformat(),
         currency=base, strategy=left, benchmark=right, comparison=comparison,
         cash_flows=dict(monthly=breakdown(rows, grain="month"),
                         annual=breakdown(rows, grain="year"),
                         count=len(rows)),
-        series=left["series"],
+        series=series,
     )

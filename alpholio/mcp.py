@@ -1,0 +1,219 @@
+"""Stateless read-only Streamable HTTP MCP endpoint. No redirects, no writes."""
+
+import json
+
+from alpholio.backtest.engine import parse_weights, run
+from alpholio.backtest.prices import PriceError
+from alpholio.connections import configured_accounts
+from alpholio.database import connect
+from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.sample import build_sample_db
+from alpholio.sync import prepare_storage
+
+PROTOCOL_VERSIONS = (
+    "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05",
+)
+SERVER_INFO = dict(name="alpholio", version="0.1.0")
+MAX_MCP_BODY = 256 * 1024
+
+TOOLS = (
+    dict(
+        name="portfolio_overview",
+        description="Accounts, providers, totals, net contributions and savings stats. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(sample=dict(type="boolean", description="Use the in-memory sample ledger")),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="list_cashflows",
+        description="List canonical GBP cash flows with optional filters. Read-only.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(
+                provider=dict(type="string"),
+                flow_type=dict(type="string"),
+                start=dict(type="string", description="ISO date inclusive"),
+                end=dict(type="string", description="ISO date inclusive"),
+                limit=dict(type="integer", minimum=1, maximum=500),
+                sample=dict(type="boolean"),
+            ),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="run_backtest",
+        description="Replay cash flows against an allocation. Returns XIRR, TWR, drawdown and summaries.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(
+                weights=dict(description="Allocation string or object, e.g. VWRL:0.6,VUSA:0.4"),
+                benchmark=dict(type="string"),
+                rebalance=dict(type="string"),
+                cost_bps=dict(type="integer"),
+                sample=dict(type="boolean"),
+            ),
+            additionalProperties=False,
+        ),
+    ),
+    dict(
+        name="provider_status",
+        description="Connection status, last sync and last error. Never returns secrets or tokens.",
+        inputSchema=dict(
+            type="object",
+            properties=dict(sample=dict(type="boolean")),
+            additionalProperties=False,
+        ),
+    ),
+)
+TOOL_NAMES = {tool["name"] for tool in TOOLS}
+
+
+def _rpc_result(identity, result):
+    return dict(jsonrpc="2.0", id=identity, result=result)
+
+
+def _rpc_error(identity, code, message):
+    payload = dict(jsonrpc="2.0", error=dict(code=code, message=message))
+    if identity is not None:
+        payload["id"] = identity
+    return payload
+
+
+def _tool_text(data, *, is_error=False):
+    return dict(content=[dict(type="text", text=json.dumps(data, default=str))],
+                isError=is_error, structuredContent=data)
+
+
+def _truthy(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).lower() in {"1", "true", "yes"}
+
+
+def _open_db(settings, sample):
+    if sample:
+        return build_sample_db(), True
+    prepare_storage(settings)
+    return connect(settings.db), False
+
+
+def _safe_health(rows):
+    cleaned = []
+    for row in rows:
+        cleaned.append(dict(
+            provider=row.get("provider"), label=row.get("label"),
+            status=row.get("status"), last_success_at=row.get("last_success_at"),
+            last_started_at=row.get("last_started_at"),
+            last_finished_at=row.get("last_finished_at"),
+            last_error=row.get("last_error"), events=row.get("events"),
+        ))
+    return cleaned
+
+
+def _weights(value):
+    if value is None or value == "":
+        return parse_weights("VWRL:1")
+    if isinstance(value, dict):
+        return parse_weights(",".join(f"{key}:{weight}" for key, weight in value.items()))
+    return parse_weights(str(value))
+
+
+def call_tool(settings, name, arguments, prices_loader):
+    arguments = arguments or {}
+    if name not in TOOL_NAMES:
+        raise ValueError("Unknown tool")
+    sample = _truthy(arguments.get("sample"))
+    db, owned = _open_db(settings, sample)
+    try:
+        configured = () if sample else configured_accounts(settings)
+        if name == "portfolio_overview":
+            data = overview(db, configured)
+            data["sample"] = sample
+            data["providers"] = _safe_health(data.get("providers") or [])
+            return data
+        if name == "provider_status":
+            return dict(sample=sample, providers=_safe_health(provider_health(db, configured)))
+        if name == "list_cashflows":
+            limit = arguments.get("limit") or 100
+            try:
+                limit = max(1, min(int(limit), 500))
+            except (TypeError, ValueError):
+                raise ValueError("Invalid limit") from None
+            rows = cash_flows(
+                db,
+                provider=arguments.get("provider") or None,
+                flow_type=arguments.get("flow_type") or None,
+                start=arguments.get("start") or None,
+                end=arguments.get("end") or None,
+                limit=limit,
+            )
+            return dict(sample=sample, base_currency="GBP", cash_flows=rows, count=len(rows))
+        if name == "run_backtest":
+            weights = _weights(arguments.get("weights"))
+            benchmark = str(arguments.get("benchmark") or "VWRL").upper()
+            rebalance = arguments.get("rebalance") or "on_flow"
+            cost_bps = int(arguments.get("cost_bps") or 0)
+            symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
+            prices = prices_loader(symbols)
+            result = run(db, prices, weights=weights, benchmark=benchmark,
+                         rebalance=rebalance, cost_bps=cost_bps)
+            payload = result.as_dict()
+            payload["sample"] = sample
+            payload["summary"] = dict(
+                xirr=payload["strategy"]["metrics"]["xirr"],
+                twr=payload["strategy"]["metrics"]["twr"],
+                max_drawdown=payload["strategy"]["metrics"]["max_drawdown"],
+                monthly=payload["cash_flows"]["monthly"],
+                annual=payload["cash_flows"]["annual"],
+            )
+            return payload
+        raise ValueError("Unknown tool")
+    finally:
+        if owned or sample:
+            db.close()
+        else:
+            db.close()
+
+
+def handle_rpc(settings, message, prices_loader):
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        return _rpc_error(None, -32600, "Invalid Request"), 400
+    method = message.get("method")
+    identity = message.get("id", None)
+    params = message.get("params") or {}
+    notification = "id" not in message
+    if method == "initialize":
+        requested = (params.get("protocolVersion") if isinstance(params, dict) else None)
+        version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+        result = dict(
+            protocolVersion=version,
+            capabilities=dict(tools=dict(listChanged=False)),
+            serverInfo=SERVER_INFO,
+            instructions="Read-only Alpholio ledger. Tools never write data or return secrets.",
+        )
+        return _rpc_result(identity, result), 200
+    if method in {"notifications/initialized", "notifications/cancelled"}:
+        return None, 202
+    if method == "ping":
+        return _rpc_result(identity, {}), 200
+    if method == "tools/list":
+        return _rpc_result(identity, dict(tools=list(TOOLS))), 200
+    if method == "tools/call":
+        if not isinstance(params, dict):
+            return _rpc_error(identity, -32602, "Invalid params"), 200
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if name not in TOOL_NAMES:
+            return _rpc_result(identity, _tool_text(dict(error="Unknown tool"), is_error=True)), 200
+        try:
+            data = call_tool(settings, name, arguments, prices_loader)
+        except (PriceError, ValueError) as exc:
+            return _rpc_result(identity, _tool_text(dict(error=str(exc)), is_error=True)), 200
+        except Exception:
+            return _rpc_result(identity, _tool_text(dict(error="Tool failed"), is_error=True)), 200
+        return _rpc_result(identity, _tool_text(data)), 200
+    if notification:
+        return None, 202
+    return _rpc_error(identity, -32601, "Method not found"), 200

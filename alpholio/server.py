@@ -6,6 +6,8 @@ import threading
 import time
 from contextlib import closing
 from datetime import date
+from email.parser import BytesParser
+from email.policy import HTTP
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -26,15 +28,19 @@ from alpholio.connections import (
     save_provider,
     with_saved_credentials,
 )
+from alpholio.csv_import import MAX_CSV_BYTES, ImportError, import_csv
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
+from alpholio.mcp import MAX_MCP_BODY, handle_rpc
+from alpholio.sample import build_sample_db, is_sample
 from alpholio.sync import ingest_configured, prepare_storage
 
 MAX_BODY = 32 * 1024
 OAUTH_TTL = 600
 CALLBACK_PATH = "/auth/monzo/callback"
+MCP_PATHS = {"/mcp", "/mcp/"}
 
 
 def ready(settings):
@@ -44,7 +50,18 @@ def ready(settings):
     return True
 
 
-def snapshot(settings):
+def snapshot(settings, *, sample=False):
+    if sample:
+        db = build_sample_db()
+        try:
+            data = overview(db, ())
+        finally:
+            db.close()
+        data["runs"] = []
+        data["configured"] = []
+        data["interval"] = settings.sync_interval
+        data["sample"] = True
+        return data
     prepare_storage(settings)
     configured = configured_accounts(settings)
     with closing(connect(settings.db)) as db:
@@ -57,7 +74,27 @@ def snapshot(settings):
                          error=row[4]) for row in runs]
     data["configured"] = list(configured)
     data["interval"] = settings.sync_interval
+    data["sample"] = False
     return data
+
+
+def parse_multipart(content_type, body):
+    header = b"Content-Type: " + content_type.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n"
+    message = BytesParser(policy=HTTP).parsebytes(header + body)
+    fields, files = {}, {}
+    if not message.is_multipart():
+        raise ImportError("Expected a multipart CSV upload")
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if not name:
+            continue
+        if filename:
+            files[name] = payload
+        else:
+            fields[name] = payload.decode("utf-8", "replace")
+    return fields, files
 
 
 def _json(data):
@@ -154,11 +191,14 @@ def handler_for(status):
         def _json_error(self, code, message):
             self._send(code, _json(dict(error=message, ok=False)), "application/json")
 
-        def _read_json(self):
+        def _read_raw(self, limit):
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY:
+            if length <= 0 or length > limit:
                 raise ConnectionError("Invalid request body")
-            raw = self.rfile.read(length)
+            return self.rfile.read(length)
+
+        def _read_json(self, limit=MAX_BODY):
+            raw = self._read_raw(limit)
             try:
                 data = json.loads(raw.decode())
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -193,31 +233,46 @@ def handler_for(status):
             if path == CALLBACK_PATH:
                 self._monzo_callback(parsed)
                 return
+            if path in MCP_PATHS:
+                self._mcp_get()
+                return
             try:
+                sample = is_sample(query)
                 if path in ("/", "/index.html"):
                     self._send(200, PAGE, "text/html; charset=utf-8")
                     return
                 if path == "/api/status":
-                    self._send(200, _json(snapshot(status.settings)), "application/json")
+                    self._send(200, _json(snapshot(status.settings, sample=sample)), "application/json")
                     return
                 if path == "/api/overview":
-                    self._send(200, _json(snapshot(status.settings)), "application/json")
+                    self._send(200, _json(snapshot(status.settings, sample=sample)), "application/json")
                     return
                 if path == "/api/connections":
                     self._send(200, _json(public_connections(
                         status.settings, origin=request_origin(self))), "application/json")
                     return
-                prepare_storage(status.settings)
-                with closing(connect(status.settings.db)) as db:
+                db = build_sample_db() if sample else None
+                try:
+                    if db is None:
+                        prepare_storage(status.settings)
+                        db = connect(status.settings.db)
                     if path == "/api/providers":
+                        configured = () if sample else configured_accounts(status.settings)
                         self._send(200, _json(dict(
-                            providers=provider_health(db, configured_accounts(status.settings))
+                            sample=sample,
+                            providers=provider_health(db, configured),
                         )), "application/json")
                         return
                     if path == "/api/cashflows":
                         provider = (query.get("provider") or [None])[0]
-                        rows = cash_flows(db, provider=provider)
-                        self._send(200, _json(dict(base_currency="GBP", cash_flows=rows)),
+                        flow_type = (query.get("flow_type") or [None])[0]
+                        start = (query.get("start") or [None])[0]
+                        end = (query.get("end") or [None])[0]
+                        limit = (query.get("limit") or [None])[0]
+                        rows = cash_flows(db, provider=provider, flow_type=flow_type,
+                                          start=start, end=end, limit=limit)
+                        self._send(200, _json(dict(sample=sample, base_currency="GBP",
+                                                   cash_flows=rows)),
                                    "application/json")
                         return
                     if path == "/api/backtest":
@@ -232,9 +287,14 @@ def handler_for(status):
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
                                      as_of=date.fromisoformat(as_of) if as_of else None)
-                        self._send(200, _json(result.as_dict()), "application/json")
+                        payload = result.as_dict()
+                        payload["sample"] = sample
+                        self._send(200, _json(payload), "application/json")
                         return
-            except (PriceError, ValueError, ConnectionError) as exc:
+                finally:
+                    if db is not None:
+                        db.close()
+            except (PriceError, ValueError, ConnectionError, ImportError) as exc:
                 self._send(400, _json(dict(error=str(exc))), "application/json")
                 return
             except Exception:
@@ -244,13 +304,19 @@ def handler_for(status):
 
         def do_POST(self):
             path = urlsplit(self.path).path
+            if path in MCP_PATHS:
+                self._mcp_post()
+                return
             if not self._require_csrf():
                 return
             try:
                 if path.startswith("/api/connections/"):
                     self._mutate_connection(path, save=True)
                     return
-            except ConnectionError as exc:
+                if path == "/api/import/csv":
+                    self._import_csv()
+                    return
+            except (ConnectionError, ImportError, ValueError) as exc:
                 self._json_error(400, str(exc))
                 return
             except Exception:
@@ -348,6 +414,82 @@ def handler_for(status):
                 self._oauth_page(False, "Monzo authorisation failed. Check the client secret and callback URL.")
                 return
             self._oauth_page(True, "Approve access in your Monzo app, then return to Alpholio and tap Test connection.")
+
+        def _mcp_origin_ok(self):
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            return origin_allowed(self)
+
+        def _mcp_get(self):
+            if not self._mcp_origin_ok():
+                self._send(403, _json(dict(error="Forbidden origin")), "application/json")
+                return
+            self._send(200, _json(dict(
+                name="alpholio", transport="streamable-http", read_only=True,
+            )), "application/json")
+
+        def _mcp_post(self):
+            if not self._mcp_origin_ok():
+                self._send(403, _json(dict(jsonrpc="2.0", error=dict(
+                    code=-32000, message="Forbidden origin"))), "application/json")
+                return
+            try:
+                raw = self._read_raw(MAX_MCP_BODY)
+                message = json.loads(raw.decode())
+            except (ConnectionError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                self._send(400, _json(dict(jsonrpc="2.0", error=dict(
+                    code=-32700, message="Parse error"))), "application/json")
+                return
+            if isinstance(message, list):
+                self._send(400, _json(dict(jsonrpc="2.0", error=dict(
+                    code=-32600, message="Batch requests are not supported"))),
+                           "application/json")
+                return
+
+            def prices_loader(symbols):
+                return _prices(status.settings, symbols, live=False)
+
+            payload, code = handle_rpc(status.settings, message, prices_loader)
+            if payload is None:
+                self.send_response(code)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send(code, _json(payload), "application/json")
+
+        def _import_csv(self):
+            content_type = self.headers.get("Content-Type") or ""
+            raw = self._read_raw(MAX_CSV_BYTES)
+            dry_run = False
+            provider = None
+            csv_text = None
+            if content_type.startswith("multipart/form-data"):
+                fields, files = parse_multipart(content_type, raw)
+                provider = fields.get("provider")
+                dry_run = str(fields.get("dry_run") or "").lower() in {"1", "true", "yes", "on"}
+                blob = files.get("file") or files.get("csv")
+                csv_text = blob.decode("utf-8-sig") if blob is not None else fields.get("csv")
+            else:
+                try:
+                    data = json.loads(raw.decode())
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raise ImportError("Expected a JSON object or CSV upload") from None
+                if not isinstance(data, dict):
+                    raise ImportError("Expected a JSON object or CSV upload")
+                provider = data.get("provider")
+                dry_run = bool(data.get("dry_run"))
+                csv_text = data.get("csv")
+            if not provider or csv_text is None:
+                raise ImportError("Provider and CSV file are required")
+            query = parse_qs(urlsplit(self.path).query)
+            if (query.get("dry_run") or ["0"])[0] in {"1", "true", "yes"}:
+                dry_run = True
+            prepare_storage(status.settings)
+            with status.lock:
+                result = import_csv(status.settings.db, provider, csv_text, dry_run=dry_run)
+            self._send(200, _json(result), "application/json")
 
         def _oauth_page(self, ok, message):
             title = "Monzo connected" if ok else "Monzo authorisation"
