@@ -171,3 +171,254 @@ class FlexTests(unittest.TestCase):
             self.assertEqual(result.returncode, code)
             for value in (b"private", b"U_TEST", b"10.25", b"Traceback"):
                 self.assertNotIn(value, result.stdout + result.stderr)
+
+
+# Synthetic statements modelled on the element and attribute shapes IBKR emits.
+# All accounts, identifiers, strikes, quantities and amounts below are invented.
+OPTIONS = b"""<FlexQueryResponse queryName="synthetic" type="AF"><FlexStatements count="1">
+<FlexStatement accountId="U_SYNTH" fromDate="20250101" toDate="20250331" period="Last365CalendarDays">
+<AccountInformation currency="GBP"/>
+<EquitySummaryInBase>
+  <EquitySummaryByReportDateInBase currency="BASE_SUMMARY" reportDate="20250331" cash="100" total="750"/>
+</EquitySummaryInBase>
+<OpenPositions>
+  <OpenPosition accountId="U_SYNTH" assetCategory="OPT" subCategory="C" symbol="SYNTH  250620C00100000"
+      conid="5001" currency="USD" fxRateToBase="0.8" multiplier="100" strike="100" expiry="20250620"
+      putCall="C" underlyingSymbol="SYNTH" position="2" markPrice="5" positionValue="1000"
+      costBasisMoney="800" side="Long" isin="" reportDate="20250331" levelOfDetail="SUMMARY"/>
+  <OpenPosition accountId="U_SYNTH" assetCategory="OPT" subCategory="P" symbol="SYNTH  250620P00090000"
+      conid="5002" currency="USD" fxRateToBase="0.8" multiplier="100" strike="90" expiry="20250620"
+      putCall="P" underlyingSymbol="SYNTH" position="-1" markPrice="2.5" positionValue="-250"
+      costBasisMoney="-300" side="Short" isin="" reportDate="20250331" levelOfDetail="SUMMARY"/>
+  <OpenPosition accountId="U_SYNTH" assetCategory="CASH" symbol="USD" conid="5003" currency="USD"
+      fxRateToBase="0.8" multiplier="1" position="62.5" markPrice="1" positionValue="62.5"
+      costBasisMoney="62.5" reportDate="20250331" levelOfDetail="SUMMARY"/>
+</OpenPositions>
+<Trades>
+  <Trade transactionID="7001" dateTime="20250110;150000" assetCategory="OPT" symbol="SYNTH  250620C00100000"
+      conid="5001" currency="USD" fxRateToBase="0.8" multiplier="100" levelOfDetail="EXECUTION"
+      buySell="BUY" quantity="2" netCash="-800"/>
+  <Trade transactionID="7002" dateTime="20250214;150000" assetCategory="CASH" symbol="USD.GBP"
+      conid="5004" currency="GBP" fxRateToBase="1" levelOfDetail="EXECUTION"
+      buySell="SELL" quantity="-100" netCash="80"/>
+  <Trade transactionID="7003" dateTime="20250321;160000" assetCategory="OPT" symbol="SYNTH  250321C00110000"
+      conid="5005" currency="USD" fxRateToBase="0.79" multiplier="100" levelOfDetail="EXECUTION"
+      transactionType="Expiration" quantity="-1" netCash="0" notes="Ep"/>
+</Trades>
+<CashTransactions>
+  <CashTransaction transactionID="8001" dateTime="20250102" type="Deposits/Withdrawals"
+      currency="GBP" amount="500" levelOfDetail="DETAIL"/>
+  <CashTransaction transactionID="8002" dateTime="20250201" type="Dividends"
+      currency="USD" fxRateToBase="0.8" amount="10" conid="12" levelOfDetail="DETAIL"/>
+  <CashTransaction transactionID="8003" dateTime="20250201" type="Withholding Tax"
+      currency="USD" fxRateToBase="0.8" amount="-1.5" conid="12" levelOfDetail="DETAIL"/>
+  <CashTransaction transactionID="8004" dateTime="20250203" type="Broker Interest Received"
+      currency="GBP" amount="0.42" levelOfDetail="DETAIL"/>
+  <CashTransaction transactionID="8005" dateTime="20250203" type="Broker Interest Paid"
+      currency="USD" fxRateToBase="0.8" amount="-0.10" levelOfDetail="DETAIL"/>
+  <CashTransaction transactionID="8006" dateTime="20250204" type="Other Fees"
+      currency="USD" fxRateToBase="0.8" amount="-2" levelOfDetail="DETAIL"/>
+</CashTransactions>
+</FlexStatement></FlexStatements></FlexQueryResponse>"""
+
+
+class OptionsAndDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.db = connect(":memory:")
+        self.addCleanup(self.db.close)
+
+    def sync_bytes(self, data):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "report.xml"
+        path.write_bytes(data)
+        return sync(self.db, InteractiveBrokers("broker", file=path))
+
+    def test_option_positions_use_position_value_once_and_convert_to_gbp(self):
+        batch = parse(OPTIONS)
+        snapshot = batch.snapshot
+        self.assertEqual(snapshot.currency, "GBP")
+        call, put, cash = snapshot.positions
+        # positionValue already includes multiplier=100: 2 x 5 x 100 = 1000 USD.
+        self.assertEqual(call.value, Decimal("800.0"))
+        self.assertEqual(call.cost, Decimal("640.0"))
+        self.assertEqual(call.quantity, Decimal("2"))
+        self.assertEqual(call.isin, None)
+        self.assertEqual(put.value, Decimal("-200.0"))
+        self.assertEqual(put.quantity, Decimal("-1"))
+        self.assertEqual(cash.value, Decimal("50.00"))
+        self.assertEqual(sum(p.value for p in snapshot.positions), Decimal("650.0"))
+        self.assertEqual(snapshot.investments, Decimal("650"))
+        self.assertEqual(differences(snapshot), {})
+
+    def test_option_trades_fx_and_expiry_events(self):
+        buy, fx, expiry = parse(OPTIONS).events[:3]
+        self.assertEqual((buy.kind, buy.quantity, buy.amount, buy.category),
+                         ("buy", Decimal("2"), Decimal("-800"), "OPT"))
+        self.assertEqual(buy.fx_to_base, Decimal("0.8"))
+        self.assertEqual((fx.kind, fx.currency, fx.fx_to_base), ("fx", "GBP", Decimal("1")))
+        self.assertEqual((expiry.kind, expiry.quantity, expiry.amount),
+                         ("sell", Decimal("-1"), Decimal("0")))
+        self.assertEqual(expiry.external_id, "Trade:7003")
+
+    def test_assignment_without_buysell_uses_signed_quantity(self):
+        data = OPTIONS.replace(
+            b'transactionType="Expiration" quantity="-1"',
+            b'transactionType="Assignment" quantity="-1"').replace(
+            b'levelOfDetail="EXECUTION"\n      transactionType', b'transactionType')
+        expiry = parse(data).events[2]
+        self.assertEqual((expiry.kind, expiry.quantity), ("sell", Decimal("-1")))
+
+    def test_trades_without_level_of_detail_or_ids_are_stable(self):
+        data = OPTIONS.replace(b' levelOfDetail="EXECUTION"', b"")
+        data = data.replace(b'transactionID="7001" ', b"").replace(b'transactionID="7002" ', b"")
+        first = parse(data).events
+        second = parse(data).events
+        self.assertEqual([e.external_id for e in first], [e.external_id for e in second])
+        self.assertEqual(len({e.external_id for e in first}), len(first))
+        self.assertEqual([e.kind for e in first[:2]], ["buy", "fx"])
+
+    def test_identical_unidentified_fills_stay_distinct_and_idempotent(self):
+        fill = (b'<Trade dateTime="20250110;150000" assetCategory="OPT" conid="5001" symbol="SYNTH"'
+                b' currency="USD" fxRateToBase="0.8" buySell="BUY" quantity="1" netCash="-400"/>')
+        data = OPTIONS.replace(b'<Trade transactionID="7001"', fill + b'<Trade transactionID="7001"', 1)
+        data = data.replace(b'<Trade transactionID="7001" dateTime="20250110;150000" assetCategory="OPT" symbol="SYNTH  250620C00100000"\n      conid="5001" currency="USD" fxRateToBase="0.8" multiplier="100" levelOfDetail="EXECUTION"\n      buySell="BUY" quantity="2" netCash="-800"/>', fill)
+        events = parse(data).events
+        derived = [e.external_id for e in events if ":derived:" in e.external_id]
+        self.assertEqual(len(derived), 2)
+        self.assertEqual(len(set(derived)), 2)
+        self.sync_bytes(data)
+        self.sync_bytes(data)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM posted_events").fetchone()[0],
+                         len(events))
+
+    def test_cancelled_trades_reverse_direction(self):
+        data = OPTIONS.replace(b"</Trades>", b"""
+  <Trade transactionID="7004" dateTime="20250110;150500" assetCategory="OPT" conid="5001"
+      currency="USD" fxRateToBase="0.8" levelOfDetail="EXECUTION" buySell="BUY (Ca.)"
+      quantity="-2" netCash="800"/>
+</Trades>""")
+        cancel = next(e for e in parse(data).events if e.external_id == "Trade:7004")
+        self.assertEqual((cancel.kind, cancel.quantity, cancel.amount),
+                         ("sell", Decimal("-2"), Decimal("800")))
+
+    def test_order_rows_ignored_when_executions_present(self):
+        data = OPTIONS.replace(b"</Trades>", b"""
+  <Trade transactionID="7005" dateTime="20250110;150000" assetCategory="OPT" conid="5001"
+      currency="USD" fxRateToBase="0.8" levelOfDetail="ORDER" buySell="BUY"
+      quantity="2" netCash="-800"/>
+</Trades>""")
+        self.assertEqual(len(parse(data).events), len(parse(OPTIONS).events))
+
+    def test_lot_rows_ignored_when_summary_present(self):
+        lot = (b'<OpenPosition accountId="U_SYNTH" assetCategory="OPT" conid="5001" currency="USD"'
+               b' fxRateToBase="0.8" multiplier="100" position="2" markPrice="5" positionValue="1000"'
+               b' costBasisMoney="800" reportDate="20250331" levelOfDetail="LOT"/>')
+        data = OPTIONS.replace(b"</OpenPositions>", lot + b"</OpenPositions>")
+        self.assertEqual(parse(data).snapshot.positions, parse(OPTIONS).snapshot.positions)
+        with self.assertRaises(FlexError):
+            parse(OPTIONS.replace(b'levelOfDetail="SUMMARY"', b'levelOfDetail="LOT"'))
+
+    def test_trade_date_fallback(self):
+        data = OPTIONS.replace(b'dateTime="20250110;150000"', b'tradeDate="20250110"')
+        self.assertEqual(parse(data).events[0].occurred_at.date().isoformat(), "2025-01-10")
+
+    def test_cash_types_keep_signs_and_do_not_double_count(self):
+        events = {e.external_id: e for e in parse(OPTIONS).events}
+        expected = {
+            "CashTransaction:8001": ("cash:Deposits/Withdrawals", Decimal("500")),
+            "CashTransaction:8002": ("cash:Dividends", Decimal("10")),
+            "CashTransaction:8003": ("cash:Withholding Tax", Decimal("-1.5")),
+            "CashTransaction:8004": ("cash:Broker Interest Received", Decimal("0.42")),
+            "CashTransaction:8005": ("cash:Broker Interest Paid", Decimal("-0.10")),
+            "CashTransaction:8006": ("cash:Other Fees", Decimal("-2")),
+        }
+        for key, (kind, amount) in expected.items():
+            self.assertEqual((events[key].kind, events[key].amount), (kind, amount))
+        self.assertEqual(events["CashTransaction:8003"].fx_to_base, Decimal("0.8"))
+        self.assertEqual(events["CashTransaction:8001"].fx_to_base, Decimal("1"))
+
+    def test_missing_fx_rate_names_field(self):
+        data = OPTIONS.replace(b'conid="12" levelOfDetail="DETAIL"/>\n  <CashTransaction transactionID="8003"',
+                               b'conid="12" levelOfDetail="DETAIL"/>\n  <CashTransaction transactionID="8003"', 1)
+        data = OPTIONS.replace(
+            b'type="Withholding Tax"\n      currency="USD" fxRateToBase="0.8"',
+            b'type="Withholding Tax"\n      currency="USD"')
+        self.assertNotEqual(data, OPTIONS)
+        with self.assertRaises(FlexError) as ctx:
+            parse(data)
+        self.assertIn("fxRateToBase", str(ctx.exception))
+
+    def test_missing_sections_name_portal_checkboxes(self):
+        from alpholio.custodians.ibkr import inspect_statement
+        no_info = OPTIONS.replace(b'<AccountInformation currency="GBP"/>', b"")
+        report = inspect_statement(no_info)
+        self.assertFalse(report["ok"])
+        self.assertIn("Account Information", report["error"])
+        self.assertIn("Client Portal", report["error"])
+        with self.assertRaises(FlexError) as ctx:
+            parse(no_info)
+        self.assertIn("Account Information", str(ctx.exception))
+        self.assertIn("Client Portal", str(ctx.exception))
+
+        no_nav = OPTIONS.replace(b"<EquitySummaryInBase>", b"<Nothing>").replace(
+            b"</EquitySummaryInBase>", b"</Nothing>")
+        report = inspect_statement(no_nav)
+        self.assertFalse(report["ok"])
+        self.assertIn("Net Asset Value (NAV) in Base", report["error"])
+        self.assertIn("Report Date, Cash and Total", report["error"])
+        with self.assertRaises(FlexError) as ctx:
+            parse(no_nav)
+        self.assertIn("Net Asset Value (NAV) in Base", str(ctx.exception))
+
+        no_currency = OPTIONS.replace(b'<AccountInformation currency="GBP"/>',
+                                      b"<AccountInformation/>")
+        with self.assertRaises(FlexError) as ctx:
+            parse(no_currency)
+        self.assertIn("Currency", str(ctx.exception))
+
+    def test_zero_nav_with_open_positions_is_rejected(self):
+        from alpholio.custodians.ibkr import inspect_statement
+        data = OPTIONS.replace(b'cash="100" total="750"', b'cash="0" total="0"')
+        with self.assertRaises(FlexError) as ctx:
+            parse(data)
+        self.assertIn("Cash and Total", str(ctx.exception))
+        report = inspect_statement(data)
+        self.assertFalse(report["ok"])
+        self.assertIn("Net Asset Value (NAV) in Base", report["error"])
+        # A genuinely empty account still parses.
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(data)
+        root.find("./FlexStatements/FlexStatement/OpenPositions").clear()
+        self.assertEqual(parse(ET.tostring(root)).snapshot.positions, ())
+
+    def test_one_day_period_warning_names_period_setting(self):
+        from alpholio.custodians.ibkr import inspect_statement
+        short = OPTIONS.replace(b'fromDate="20250101"', b'fromDate="20250331"').replace(
+            b'period="Last365CalendarDays"', b'period="LastBusinessDay"')
+        report = inspect_statement(short)
+        self.assertTrue(report["ok"])
+        self.assertTrue(any("Last 365 Calendar Days" in w and "Period" in w
+                            for w in report["warnings"]))
+
+    def test_missing_dates_do_not_raise_keyerror(self):
+        for data in (OPTIONS.replace(b' fromDate="20250101"', b""),
+                     OPTIONS.replace(b'reportDate="20250331" cash', b'cash')):
+            with self.assertRaises(FlexError):
+                parse(data)
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            path = Path(folder.name) / "r.xml"
+            path.write_bytes(data)
+            with self.assertRaises(FlexError):
+                InteractiveBrokers("broker", file=path).sync(None)
+
+    def test_resync_overlapping_period_is_idempotent(self):
+        self.sync_bytes(OPTIONS)
+        counts = self.db.execute("SELECT count(*) FROM posted_events").fetchone()
+        self.sync_bytes(OPTIONS)
+        overlap = OPTIONS.replace(b'fromDate="20250101"', b'fromDate="20250201"')
+        self.sync_bytes(overlap)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM posted_events").fetchone(), counts)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM snapshots").fetchone(), (1,))
+        self.assertEqual(counts[0], len(parse(OPTIONS).events))
