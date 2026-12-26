@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from email.parser import BytesParser
 from email.policy import HTTP
 from html import escape
@@ -55,6 +55,7 @@ from alpholio.tax_export import ledger_csv, positions_csv, tax_summary
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import CSS_BYTES, CSS_PATH, HTML, JS_BYTES, JS_PATH
 from alpholio.database import connect
+from alpholio.inputs import parse_bool, parse_iso_date, parse_limit
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro, macro_status, refresh_macro
 from alpholio.manual import ManualError, add_cashflow, delete_cashflow, patch_cashflow
@@ -169,8 +170,10 @@ def _cpi(query, body=None):
 def _real(query, body=None):
     body = body or {}
     if "real" in body:
-        return str(body.get("real")).lower() in {"1", "true", "yes", "on"}
-    return _flag(query, "real")
+        return parse_bool(body.get("real"), name="real")
+    if "real" not in query:
+        return False
+    return parse_bool((query.get("real") or [None])[0], name="real")
 
 
 def _cache_path(settings):
@@ -436,9 +439,9 @@ def handler_for(status):
                         provider = (query.get("provider") or [None])[0]
                         account = (query.get("account") or query.get("label") or [None])[0]
                         flow_type = (query.get("flow_type") or [None])[0]
-                        start = (query.get("start") or [None])[0]
-                        end = (query.get("end") or [None])[0]
-                        limit = (query.get("limit") or [None])[0]
+                        start = parse_iso_date((query.get("start") or [None])[0], name="start")
+                        end = parse_iso_date((query.get("end") or [None])[0], name="end")
+                        limit = parse_limit((query.get("limit") or [None])[0])
                         rows = cash_flows(db, provider=provider, label=account,
                                           flow_type=flow_type,
                                           start=start, end=end, limit=limit)
@@ -584,6 +587,9 @@ def handler_for(status):
                 finally:
                     if db is not None:
                         db.close()
+            except InvalidOperation:
+                self._send(400, _json(dict(error="Invalid number")), "application/json")
+                return
             except (PriceError, ValueError, ConnectionError, ImportError, PresetError,
                     ManualError, TransferError) as exc:
                 self._send(400, _json(dict(error=str(exc))), "application/json")
@@ -634,6 +640,9 @@ def handler_for(status):
                 if path == "/api/prices/refresh":
                     self._refresh_prices()
                     return
+            except InvalidOperation:
+                self._json_error(400, "Invalid number")
+                return
             except (ConnectionError, ImportError, ValueError, PresetError,
                     ManualError, TransferError) as exc:
                 self._json_error(400, str(exc))

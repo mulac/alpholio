@@ -55,6 +55,19 @@ def select_chart_indices(series_list, max_points=AUTO_MAX_POINTS):
     return sorted(chosen)
 
 
+def _overlay_nav_series(overlay):
+    """Represent overlay rows as a nav series so sampling can keep extrema."""
+    series = []
+    for point in overlay:
+        values = [
+            Decimal(str(value))
+            for value in (point.get("values") or {}).values()
+            if value is not None
+        ]
+        series.append(dict(date=point["date"], nav=max(values) if values else Decimal(0)))
+    return series
+
+
 def slim_chart_point(point):
     item = {"date": point["date"]}
     for key in CHART_GBP_KEYS:
@@ -99,16 +112,19 @@ def present_compare(payload, resolution="auto"):
             out["actual_portfolio"] = dict(actual)
         return out
     series_list = [book.get("series") or [] for book in books]
-    indices = select_chart_indices(series_list)
     presented = []
+    sampled_points = 0
     for book in books:
         item = dict(book)
         series = book.get("series") or []
-        item["series"] = [slim_chart_point(series[i]) for i in indices if i < len(series)]
+        indices = select_chart_indices([series]) if series else []
+        item["series"] = [slim_chart_point(series[i]) for i in indices]
         presented.append(item)
+        sampled_points = max(sampled_points, len(item["series"]))
     out["strategies"] = presented
     overlay = payload.get("overlay") or []
-    out["overlay"] = [slim_overlay_point(overlay[i]) for i in indices if i < len(overlay)]
+    overlay_indices = select_chart_indices([_overlay_nav_series(overlay)]) if overlay else []
+    out["overlay"] = [slim_overlay_point(overlay[i]) for i in overlay_indices]
     actual = payload.get("actual_portfolio")
     if actual is not None:
         actual_copy = dict(actual)
@@ -116,10 +132,10 @@ def present_compare(payload, resolution="auto"):
         if actual_series:
             actual_indices = select_chart_indices([actual_series])
             actual_copy["series"] = [
-                slim_chart_point(actual_series[i]) for i in actual_indices if i < len(actual_series)
+                slim_chart_point(actual_series[i]) for i in actual_indices
             ]
         out["actual_portfolio"] = actual_copy
-    full_points = len(series_list[0]) if series_list and series_list[0] else 0
-    out["series_points"] = len(indices)
+    full_points = max((len(series) for series in series_list), default=0)
+    out["series_points"] = max(sampled_points, len(overlay_indices))
     out["series_points_full"] = full_points
     return out

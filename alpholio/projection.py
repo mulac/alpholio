@@ -3,6 +3,7 @@
 from decimal import Decimal, localcontext
 
 from alpholio.database import number
+from alpholio.inputs import parse_finite_decimal
 from alpholio.uk_tax import (
     CGT_ANNUAL_EXEMPT,
     DEFAULT_TAX_BAND,
@@ -33,10 +34,10 @@ BANDS = (
 DEFAULT_TARGET = Decimal("1000000")
 
 
-def _dec(value, default=ZERO):
+def _dec(value, default=ZERO, *, name="value"):
     if value in (None, ""):
-        return default if isinstance(default, Decimal) else Decimal(str(default))
-    return value if isinstance(value, Decimal) else Decimal(str(value))
+        value = default if isinstance(default, Decimal) else Decimal(str(default))
+    return parse_finite_decimal(value, name=name)
 
 
 def parse_rate(value, default):
@@ -44,7 +45,7 @@ def parse_rate(value, default):
     if value in (None, ""):
         rate = _dec(default)
     else:
-        rate = _dec(value)
+        rate = _dec(value, name="Expected real annual return")
         if rate > 1:
             rate = rate / Decimal(100)
     if rate <= Decimal("-0.999"):
@@ -68,7 +69,7 @@ def parse_horizon(value, default=DEFAULT_HORIZON):
 
 
 def parse_money(value, *, name, allow_zero=True):
-    amount = _dec(value or 0)
+    amount = _dec(0 if value in (None, "") else value, name=name)
     if amount < 0 or (not allow_zero and amount <= 0):
         raise ValueError(f"{name} must be zero or more" if allow_zero else f"{name} must be positive")
     return amount
