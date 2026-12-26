@@ -18,4 +18,6 @@ jobs:
         with:
           version: "0.8.22"
           enable-cache: true
+      - run: uv lock --check
+      - run: uv run --locked --no-dev python -W error::SyntaxWarning -c "import alpholio.dashboard"
       - run: uv run --locked --no-dev python -m unittest discover -s tests

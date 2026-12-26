@@ -8,7 +8,8 @@ from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from alpholio.core.models import Batch, Event
-from alpholio.database import connect
+from alpholio.database import connect, number, readonly_connect
+from alpholio.flows import to_base
 from alpholio.portfolio.management import sync
 
 LONDON = ZoneInfo("Europe/London")
@@ -331,6 +332,49 @@ def parse_csv(provider, text):
     return resolved, PARSERS[resolved](text)
 
 
+def _decode_csv(text):
+    if isinstance(text, bytes):
+        if len(text) > MAX_CSV_BYTES:
+            raise ImportError("CSV exceeds 10 MB")
+        return text.decode("utf-8-sig")
+    if len(text.encode()) > MAX_CSV_BYTES:
+        raise ImportError("CSV exceeds 10 MB")
+    return text
+
+
+def detect_provider(text):
+    """Identify a Trading 212, IBKR or Monzo export from its header shape."""
+    text = _decode_csv(text)
+    rows = _read_rows(text)
+    if not rows:
+        raise ImportError("Empty CSV")
+    headers = _header_map(rows[0])
+    if "transaction id" in headers and "amount" in headers:
+        return "monzo"
+    if "action" in headers and any(key.startswith("time") for key in headers):
+        return "trading212"
+    if any(len(row) >= 2 and _text(row[1]) in {"Header", "Data"} for row in rows[:20]):
+        return "ibkr"
+    raise ImportError("Unrecognised CSV export")
+
+
+def _existing_ids(db_path, provider, label):
+    db = readonly_connect(db_path) if db_path else None
+    if db is None:
+        return set()
+    try:
+        rows = db.execute(
+            "SELECT e.external_id FROM events e JOIN accounts a ON a.id=e.account "
+            "WHERE a.provider=? AND a.label=?",
+            (provider, label),
+        ).fetchall()
+        return {row[0] for row in rows}
+    except Exception:
+        return set()
+    finally:
+        db.close()
+
+
 def preview(provider, text):
     resolved, events = parse_csv(provider, text)
     stamps = [event.occurred_at for event in events]
@@ -346,6 +390,75 @@ def preview(provider, text):
     )
 
 
+def preview_csv(db_path, provider, text):
+    """Parse a CSV and compare it with the ledger. Never writes to SQLite."""
+    text = _decode_csv(text)
+    detected = detect_provider(text)
+    if provider:
+        resolved, label = resolve_provider(provider)
+        if resolved != detected:
+            raise ImportError("CSV does not match the selected provider")
+    else:
+        resolved, label = resolve_provider(detected)
+    events = PARSERS[resolved](text)
+    existing = _existing_ids(db_path, resolved, label)
+    seen = set()
+    new_rows = 0
+    duplicate_rows = 0
+    inflow = Decimal(0)
+    outflow = Decimal(0)
+    missing_fx = 0
+    preview_rows = []
+    warnings = []
+    for event in events:
+        row_warnings = []
+        in_file = event.external_id in seen
+        in_ledger = event.external_id in existing
+        duplicate = in_file or in_ledger
+        if in_file:
+            row_warnings.append("Duplicate ID in this file")
+        elif in_ledger:
+            row_warnings.append("Already in ledger")
+        seen.add(event.external_id)
+        if duplicate:
+            duplicate_rows += 1
+        else:
+            new_rows += 1
+        gbp = to_base(event.amount, event.currency, event.fx_to_base)
+        if gbp is None:
+            missing_fx += 1
+            row_warnings.append("Missing GBP conversion rate")
+        elif gbp > 0:
+            inflow += gbp
+        elif gbp < 0:
+            outflow += -gbp
+        if len(preview_rows) < 10:
+            preview_rows.append(dict(
+                kind=event.kind, occurred_at=event.occurred_at.isoformat(),
+                amount=str(event.amount), currency=event.currency,
+                amount_base=None if gbp is None else number(gbp),
+                description=event.description, duplicate=duplicate,
+                warnings=row_warnings,
+            ))
+    if missing_fx:
+        warnings.append(f"{missing_fx} rows missing a GBP conversion rate")
+    if duplicate_rows:
+        warnings.append(f"{duplicate_rows} duplicate rows will be skipped")
+    stamps = [event.occurred_at for event in events]
+    start = min(stamps).date().isoformat()
+    end = max(stamps).date().isoformat()
+    return dict(
+        ok=True, dry_run=True, provider=resolved, detected_provider=detected,
+        rows=len(events), total_parsed_rows=len(events),
+        new_rows=new_rows, duplicate_rows=duplicate_rows,
+        min_date=start, max_date=end, start=start, end=end,
+        net=dict(inflow=number(inflow), outflow=number(outflow),
+                 net=number(inflow - outflow), currency="GBP", missing_fx=missing_fx),
+        preview=preview_rows, sample=preview_rows[:8], warnings=warnings,
+        inserted=0, skipped=duplicate_rows,
+    )
+
+
 class _CsvProvider:
     def __init__(self, provider, label, events):
         self.provider = provider
@@ -358,16 +471,14 @@ class _CsvProvider:
 
 
 def import_csv(db_path, provider, text, *, dry_run=False):
-    if isinstance(text, bytes):
-        if len(text) > MAX_CSV_BYTES:
-            raise ImportError("CSV exceeds 10 MB")
-        text = text.decode("utf-8-sig")
-    elif len(text.encode()) > MAX_CSV_BYTES:
-        raise ImportError("CSV exceeds 10 MB")
-    summary = preview(provider, text)
+    text = _decode_csv(text)
     if dry_run:
-        summary.update(ok=True, dry_run=True, inserted=0, skipped=0)
-        return summary
+        if not provider:
+            provider = detect_provider(text)
+        return preview_csv(db_path, provider, text)
+    if not provider:
+        provider = detect_provider(text)
+    summary = preview(provider, text)
     resolved, label = resolve_provider(provider)
     _resolved, events = parse_csv(provider, text)
     db = connect(db_path)

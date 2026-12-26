@@ -21,6 +21,7 @@ from alpholio.assets import (
     manifest_bytes,
 )
 from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
+from alpholio.backtest.metrics import parse_cpi
 from alpholio.backtest.prices import PriceError, load_prices
 from alpholio.connection_actions import (
     public_connections,
@@ -37,13 +38,15 @@ from alpholio.connections import (
     save_provider,
     with_saved_credentials,
 )
-from alpholio.csv_import import MAX_CSV_BYTES, ImportError, import_csv
+from alpholio.csv_import import MAX_CSV_BYTES, ImportError, import_csv, preview_csv
+from alpholio.export import backtest_json, cashflows_csv
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import PAGE
 from alpholio.database import connect
 from alpholio.ledger import cash_flows, overview, provider_health
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
 from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
+from alpholio.presets import PresetError, delete_preset, list_presets, save_preset
 from alpholio.sample import build_sample_db, is_sample
 from alpholio.sync import ingest_configured, prepare_storage
 
@@ -111,6 +114,25 @@ def parse_multipart(content_type, body):
 
 def _json(data):
     return json.dumps(data, default=str)
+
+
+def _flag(query, name, default="0"):
+    return (query.get(name) or [default])[0] in {"1", "true", "yes", "on"}
+
+
+def _cpi(query, body=None):
+    body = body or {}
+    raw = body.get("cpi")
+    if raw is None:
+        raw = (query.get("cpi") or [None])[0]
+    return parse_cpi(raw)
+
+
+def _real(query, body=None):
+    body = body or {}
+    if "real" in body:
+        return str(body.get("real")).lower() in {"1", "true", "yes", "on"}
+    return _flag(query, "real")
 
 
 def _prices(settings, symbols, live=False):
@@ -321,10 +343,43 @@ def handler_for(status):
                         prices = _prices(status.settings, symbols, live=live)
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
-                                     as_of=date.fromisoformat(as_of) if as_of else None)
+                                     as_of=date.fromisoformat(as_of) if as_of else None,
+                                     real=_real(query), cpi=_cpi(query))
                         payload = result.as_dict()
                         payload["sample"] = sample
                         self._send(200, _json(payload), "application/json")
+                        return
+                    if path == "/api/presets":
+                        if sample:
+                            self._send(200, _json(dict(sample=True, presets=[])), "application/json")
+                            return
+                        self._send(200, _json(dict(sample=False, presets=list_presets(db))),
+                                   "application/json")
+                        return
+                    if path == "/api/export/cashflows.csv":
+                        payload = cashflows_csv(db)
+                        self._send(200, payload, "text/csv; charset=utf-8", extra={
+                            "Content-Disposition": 'attachment; filename="alpholio-cashflows.csv"',
+                        })
+                        return
+                    if path == "/api/export/backtest.json":
+                        weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
+                        benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
+                        rebalance = (query.get("rebalance") or ["on_flow"])[0]
+                        cost_bps = int((query.get("cost_bps") or ["0"])[0])
+                        as_of = query.get("as_of", [None])[0]
+                        live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
+                        symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
+                        prices = _prices(status.settings, symbols, live=live)
+                        result = run(db, prices, weights=weights, benchmark=benchmark,
+                                     rebalance=rebalance, cost_bps=cost_bps,
+                                     as_of=date.fromisoformat(as_of) if as_of else None,
+                                     real=_real(query), cpi=_cpi(query))
+                        payload = result.as_dict()
+                        payload["sample"] = sample
+                        self._send(200, backtest_json(payload), "application/json", extra={
+                            "Content-Disposition": 'attachment; filename="alpholio-backtest.json"',
+                        })
                         return
                     if path == "/api/backtest/compare":
                         self._compare(db, sample, query)
@@ -356,7 +411,7 @@ def handler_for(status):
                 finally:
                     if db is not None:
                         db.close()
-            except (PriceError, ValueError, ConnectionError, ImportError) as exc:
+            except (PriceError, ValueError, ConnectionError, ImportError, PresetError) as exc:
                 self._send(400, _json(dict(error=str(exc))), "application/json")
                 return
             except Exception:
@@ -387,7 +442,13 @@ def handler_for(status):
                 if path == "/api/import/csv":
                     self._import_csv()
                     return
-            except (ConnectionError, ImportError, ValueError) as exc:
+                if path == "/api/import/csv/preview":
+                    self._preview_csv()
+                    return
+                if path == "/api/presets":
+                    self._save_preset()
+                    return
+            except (ConnectionError, ImportError, ValueError, PresetError) as exc:
                 self._json_error(400, str(exc))
                 return
             except Exception:
@@ -403,7 +464,10 @@ def handler_for(status):
                 if path.startswith("/api/connections/"):
                     self._mutate_connection(path, save=False)
                     return
-            except ConnectionError as exc:
+                if path.startswith("/api/presets/"):
+                    self._delete_preset(path)
+                    return
+            except (ConnectionError, PresetError, ValueError) as exc:
                 self._json_error(400, str(exc))
                 return
             except Exception:
@@ -433,6 +497,7 @@ def handler_for(status):
             payload = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=date.fromisoformat(as_of) if as_of else None,
+                real=_real(query, body), cpi=_cpi(query, body),
             )
             payload["sample"] = sample
             self._send(200, _json(payload), "application/json")
@@ -590,7 +655,7 @@ def handler_for(status):
                 return
             self._send(code, _json(payload), "application/json")
 
-        def _import_csv(self):
+        def _csv_payload(self):
             content_type = self.headers.get("Content-Type") or ""
             raw = self._read_raw(MAX_CSV_BYTES)
             dry_run = False
@@ -612,14 +677,68 @@ def handler_for(status):
                 provider = data.get("provider")
                 dry_run = bool(data.get("dry_run"))
                 csv_text = data.get("csv")
-            if not provider or csv_text is None:
-                raise ImportError("Provider and CSV file are required")
+            if csv_text is None:
+                raise ImportError("CSV file is required")
+            return provider, csv_text, dry_run
+
+        def _preview_csv(self):
+            provider, csv_text, _dry_run = self._csv_payload()
+            result = preview_csv(status.settings.db, provider, csv_text)
+            self._send(200, _json(result), "application/json")
+
+        def _import_csv(self):
+            provider, csv_text, dry_run = self._csv_payload()
             query = parse_qs(urlsplit(self.path).query)
             if (query.get("dry_run") or ["0"])[0] in {"1", "true", "yes"}:
                 dry_run = True
+            if dry_run:
+                result = preview_csv(status.settings.db, provider, csv_text)
+                self._send(200, _json(result), "application/json")
+                return
+            if not provider:
+                raise ImportError("Provider and CSV file are required")
             prepare_storage(status.settings)
             with status.lock:
-                result = import_csv(status.settings.db, provider, csv_text, dry_run=dry_run)
+                result = import_csv(status.settings.db, provider, csv_text, dry_run=False)
+            self._send(200, _json(result), "application/json")
+
+        def _save_preset(self):
+            query = parse_qs(urlsplit(self.path).query)
+            if is_sample(query):
+                raise PresetError("Sample mode cannot save presets")
+            payload = self._read_json()
+            if payload.get("sample"):
+                raise PresetError("Sample mode cannot save presets")
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                preset = save_preset(db, payload)
+            finally:
+                db.close()
+            self._send(200, _json(dict(ok=True, preset=preset, presets=self._preset_list())),
+                       "application/json")
+
+        def _preset_list(self):
+            db = connect(status.settings.db)
+            try:
+                return list_presets(db)
+            finally:
+                db.close()
+
+        def _delete_preset(self, path):
+            query = parse_qs(urlsplit(self.path).query)
+            if is_sample(query):
+                raise PresetError("Sample mode cannot change presets")
+            parts = [item for item in path.split("/") if item]
+            if len(parts) != 3 or parts[0] != "api" or parts[1] != "presets":
+                raise PresetError("Unknown preset")
+            prepare_storage(status.settings)
+            db = connect(status.settings.db)
+            try:
+                result = delete_preset(db, parts[2])
+                result["presets"] = list_presets(db)
+            finally:
+                db.close()
             self._send(200, _json(result), "application/json")
 
         def _oauth_page(self, ok, message):

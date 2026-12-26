@@ -82,3 +82,37 @@ def max_drawdown(series):
 
 def year_fraction(start: date, end: date):
     return Decimal((end - start).days) / Decimal(365)
+
+
+DEFAULT_CPI = Decimal("0.025")
+
+
+def parse_cpi(value, default=DEFAULT_CPI):
+    """Accept 0.025 or 2.5 as a 2.5% annual inflation assumption."""
+    if value in (None, ""):
+        return default
+    rate = _dec(value)
+    if rate > 1:
+        rate = rate / Decimal(100)
+    if rate < 0 or rate > Decimal("0.25"):
+        raise ValueError("Invalid CPI assumption")
+    return rate
+
+
+def inflation_factor(origin: date, day: date, cpi):
+    years = year_fraction(origin, day)
+    return (1 + _dec(cpi)) ** years
+
+
+def deflate_amount(amount, origin: date, day: date, cpi):
+    return _dec(amount) / inflation_factor(origin, day, cpi)
+
+
+def real_xirr(flows, cpi, *, guess=Decimal("0.1")):
+    """XIRR after restating every cash flow in origin-date purchasing power."""
+    points = [(day, _dec(amount)) for day, amount in flows if _dec(amount) != 0]
+    if not points:
+        return None
+    origin = min(day for day, _ in points)
+    deflated = [(day, deflate_amount(amount, origin, day, cpi)) for day, amount in points]
+    return xirr(deflated, guess=guess)
