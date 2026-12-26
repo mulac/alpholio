@@ -98,11 +98,23 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .market-strip{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;justify-content:space-between;margin:.4rem 0 .8rem;padding:.55rem .7rem;border:1px solid var(--line);background:var(--card)}
 .market-strip .muted{font-size:.9rem}
 tr.excluded td,article.excluded{opacity:.62}
+.page[hidden]{display:none !important}
+nav.tabs{gap:.35rem}
+nav.tabs a{border-radius:999px;padding:.4rem .85rem}
+nav.tabs a.active{outline:2px solid var(--accent);background:var(--chip)}
+.page-head{margin:.2rem 0 1rem}
+.page-head h2{margin:.2rem 0 .25rem}
+.pager{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.6rem 0}
+.note{font-size:.92rem;color:var(--muted);margin:.2rem 0 .7rem}
+details.quiet{margin:.8rem 0 1rem;border:1px solid var(--line);background:var(--card);padding:.6rem .8rem}
+details.quiet summary{cursor:pointer;font-weight:600}
+.health-error{display:block;max-width:28rem;white-space:normal}
 @media (max-width: 640px){
   header,main{padding:.85rem}
   #sync-all-status{padding:0 .85rem}
   table{min-width:0}
   nav a,nav button{flex:1 1 auto;text-align:center}
+  nav.tabs a{flex:1 1 30%}
   svg.chart{height:210px}
   .desktop-table{display:none}
   .stack-cards{display:grid;gap:.6rem}
@@ -124,78 +136,116 @@ tr.excluded td,article.excluded{opacity:.62}
 </div>
 <div id="asof-banner" class="banner warn" role="status"></div>
 <header>
-  <div><h1>Alpholio</h1><p class="muted">Cash-flow ledger and backtests. Amounts stay on this host.</p></div>
-  <nav>
-    <a href="#overview">Overview</a><a href="#isa">ISA</a><a href="#connections">Connections</a><a href="#import">Import CSV</a>
-    <a href="#providers">Providers</a><a href="#flows">Cash flows</a><a href="#backtest">Backtest</a>
-    <a href="#compare-strategies">Compare</a><a href="#planner">Planner</a>
+  <div><h1>Alpholio</h1><p class="muted">A calm view of contributions, holdings and progress. Amounts stay on this host.</p></div>
+  <nav class="tabs" aria-label="Primary">
+    <a href="#overview" data-page="overview">Overview</a>
+    <a href="#positions" data-page="positions">Positions</a>
+    <a href="#ledger" data-page="ledger">Ledger</a>
+    <a href="#planning" data-page="planning">Planning</a>
+    <a href="#connections" data-page="connections">Connections</a>
     <button type="button" class="theme-toggle secondary" id="theme-toggle" aria-pressed="false">Dark theme</button>
     <button type="button" class="sync-all" id="sync-all">Sync all</button>
   </nav>
 </header>
 <p class="status-line" id="sync-all-status"></p>
 <main>
-  <section id="overview"><h2>Overview</h2>
+  <section class="page" id="page-overview" data-page="overview">
+    <div class="page-head"><h2>Overview</h2><p class="muted">Portfolio value, contributions and how the actual book compares with a benchmark.</p></div>
     <div class="hero" id="sample-cta">
       <button type="button" id="preview-sample">Preview with sample portfolio</button>
       <span class="muted">See charts and a backtest before any live history is imported.</span>
     </div>
+    <div class="chips" id="account-pills"></div>
     <div id="cards" class="grid"></div>
     <div class="pills" id="savings-pills"></div>
-    <h2>Monthly savings rate</h2>
-    <p class="muted">Inflows are deposits, dividends, interest and unmatched external transfers. Outflows are withdrawals, spending, fees and outgoing transfers. Matched internal transfers stay out of the rate.</p>
-    <div class="pills" id="monthly-savings-pills"></div>
-    <div id="monthly-savings"></div>
-    <div class="actions"><a class="export-link" id="export-csv" href="/api/export/cashflows.csv">Export CSV</a></div>
-    <h2>Accounts</h2><div id="accounts"></div>
-    <h2>Positions</h2><div id="positions"></div>
-    <h2>Monthly net cash flow</h2>
-    <div class="legend"><span><i class="swatch" style="background:var(--in)"></i>Inflows</span><span><i class="swatch" style="background:var(--out)"></i>Outflows</span></div>
-    <div class="chart-wrap"><svg id="cashflow-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Monthly net cash flow"></svg><div class="tooltip" id="cashflow-tip"></div></div>
-  </section>
-  <section id="isa"><h2>UK ISA allowance</h2>
-    <p class="muted">Subscriptions into the Trading 212 ISA count toward the £20,000 tax-year allowance (6 April to 5 April).</p>
-    <div id="isa-cards" class="grid"></div>
-    <div class="progress" id="isa-progress" aria-hidden="true"><span id="isa-progress-bar" style="width:0"></span></div>
-    <div class="pills" id="pace-pills"></div>
-  </section>
-  <section id="connections"><h2>Connections</h2>
-    <p class="muted">Save provider credentials on this host. Existing environment or Kubernetes secrets still win and show as configured via environment. Secrets are never shown again after saving.</p>
-    <div id="connections-grid" class="conn-grid"></div>
-  </section>
-  <section id="import"><h2>Import CSV</h2>
-    <p class="muted">Drop a Trading 212, IBKR Activity Statement, or Monzo CSV. Alpholio previews new versus duplicate rows before anything is written.</p>
-    <div class="card" id="import-panel">
-      <form id="csv-form">
-        <label>Provider
-          <select name="provider" id="csv-provider">
-            <option value="">Detect from file</option>
-            <option value="trading212">Trading 212</option>
-            <option value="ibkr">Interactive Brokers</option>
-            <option value="monzo">Monzo</option>
-          </select>
-        </label>
-        <div class="dropzone" id="csv-drop">Drop a CSV here, or choose a file below.</div>
-        <label>CSV file <input type="file" id="csv-file" accept=".csv,text/csv"></label>
-        <div class="actions">
-          <button type="button" class="secondary" id="csv-preview">Preview import</button>
+    <p class="note" id="savings-note"></p>
+    <section id="overview">
+      <h3>Actual vs benchmark</h3>
+      <div class="legend"><span><i class="swatch" style="background:var(--contrib);border-top:1px dashed var(--contrib);height:0"></i>Net contributions</span><span><i class="swatch" style="background:var(--accent)"></i>Actual / strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
+      <div class="chart-wrap"><svg id="chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Contributions, strategy and benchmark"></svg><div class="tooltip" id="chart-tip"></div></div>
+      <div id="metrics" class="grid"></div>
+      <div id="compare"></div>
+    </section>
+    <section id="compare-strategies">
+      <h3>Compare Strategies</h3>
+      <p class="muted">Same cash flows, four allocations. Open the editor to change weights.</p>
+      <div class="hero"><button type="button" id="run-compare">Compare strategies</button></div>
+      <p class="status-line" id="compare-status"></p>
+      <div id="compare-table"></div>
+      <details class="quiet">
+        <summary>Edit comparison weights and chart</summary>
+        <div class="saved-presets" id="compare-presets"></div>
+        <div class="strategy-grid" id="strategy-editors">
+          <label>100% VWRL <input data-strategy="0" data-name="100% VWRL" value="VWRL:1"></label>
+          <label>100% VUSA <input data-strategy="1" data-name="100% VUSA" value="VUSA:1"></label>
+          <label>60/40 VWRL/VUSA <input data-strategy="2" data-name="60/40 VWRL/VUSA" value="VWRL:0.6,VUSA:0.4"></label>
+          <label>80/20 Global/Cash <input data-strategy="3" data-name="80/20 Global/Cash" value="VWRL:0.8,CASH:0.2"></label>
         </div>
-      </form>
-      <p class="status-line" id="csv-status"></p>
-      <div class="card preview-card" id="csv-preview-card">
-        <p class="preview-summary" id="csv-preview-summary"></p>
-        <div id="csv-preview-box"></div>
-        <div class="actions">
-          <button type="button" id="csv-confirm">Confirm Import</button>
-          <button type="button" class="secondary" id="csv-cancel">Cancel</button>
+        <div class="toolbar">
+          <label class="check"><input type="checkbox" id="compare-real"> Real terms (inflation-adjusted)</label>
+          <label>CPI % <input id="compare-cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
+          <label>Save first strategy as <input id="compare-preset-name" placeholder="US Tilt 70/30" maxlength="80"></label>
+          <button type="button" class="secondary" id="save-compare-preset">Save preset</button>
         </div>
+        <div class="legend" id="compare-legend"></div>
+        <div class="chart-wrap"><svg id="compare-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Strategy comparison"></svg><div class="tooltip" id="compare-tip"></div></div>
+      </details>
+    </section>
+    <details class="quiet" id="backtest">
+      <summary>Backtest scenario runner</summary>
+      <div class="market-strip" id="market-strip">
+        <div><strong>Market data</strong> <span class="muted" id="market-status">Checking cached prices…</span></div>
+        <button type="button" class="secondary" id="refresh-prices">Refresh</button>
       </div>
-    </div>
+      <div class="chips" id="preset-chips">
+        <button type="button" data-weights="VWRL:1" data-benchmark="VWRL">100% VWRL</button>
+        <button type="button" data-weights="VWRL:0.6,VUSA:0.4" data-benchmark="VWRL">60/40 VWRL/VUSA</button>
+        <button type="button" data-weights="VUSA:1" data-benchmark="VUSA">100% S&amp;P 500 (VUSA)</button>
+        <button type="button" data-weights="VWRL:0.5,VUSA:0.5" data-benchmark="VWRL">Equal-weight</button>
+      </div>
+      <div class="saved-presets" id="saved-presets"></div>
+      <form id="scenario">
+        <label>Weights <input name="weights" id="weights" value="VWRL:0.6,VUSA:0.4" size="24"></label>
+        <label>Benchmark <input name="benchmark" id="benchmark" value="VWRL" size="8"></label>
+        <label>Rebalance
+          <select name="rebalance" id="rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
+        </label>
+        <label>Cost bps <input name="cost_bps" id="cost-bps" type="number" value="0" min="0" max="9999"></label>
+        <label class="check"><input type="checkbox" id="real-terms"> Real terms (inflation-adjusted)</label>
+        <label>CPI % <input name="cpi" id="cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
+        <button type="submit">Run backtest</button>
+      </form>
+      <div class="toolbar">
+        <label>Preset name <input id="preset-name" placeholder="All-World 100%" maxlength="80"></label>
+        <button type="button" class="secondary" id="save-preset">Save preset</button>
+        <a class="export-link" id="export-json" href="/api/export/backtest.json">Export JSON</a>
+      </div>
+      <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
+      <h3>Underwater drawdown</h3>
+      <div class="legend"><span><i class="swatch" style="background:var(--accent)"></i>Strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
+      <div class="chart-wrap"><svg id="drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Drawdown from peak"></svg><div class="tooltip" id="drawdown-tip"></div></div>
+    </details>
   </section>
-  <section id="providers"><h2>Provider sync health</h2>
-    <div class="hero"><button type="button" id="sync-all-providers">Sync all</button><span class="muted">Refresh every configured provider in one tap.</span></div>
-    <div id="health"></div></section>
-  <section id="flows"><h2>Cash-flow timeline</h2>
+  <section class="page" id="page-positions" data-page="positions" hidden>
+    <div class="page-head"><h2>Positions</h2><p class="muted">Holdings, cash and weights in GBP. Foreign amounts stay in native currency until converted.</p></div>
+    <h3>Accounts</h3><div id="accounts"></div>
+    <h3>Holdings</h3><div id="positions"></div>
+  </section>
+  <section class="page" id="page-ledger" data-page="ledger" hidden>
+    <div class="page-head"><h2>Ledger</h2><p class="muted">Full transaction and cash-flow history. Search, filter and page through the book.</p></div>
+    <div class="actions"><a class="export-link" id="export-csv" href="/api/export/cashflows.csv">Export CSV</a></div>
+    <div class="toolbar" id="ledger-filters">
+      <label>Search <input id="ledger-search" type="search" placeholder="Description, ticker or account"></label>
+      <label>Provider
+        <select id="ledger-provider"><option value="">All providers</option><option value="trading212">Trading 212</option><option value="ibkr">IBKR</option><option value="monzo">Monzo</option><option value="manual">Manual</option></select>
+      </label>
+      <label>Account <input id="ledger-account" placeholder="isa, invest, default"></label>
+      <label>Type
+        <select id="ledger-type"><option value="">All types</option><option>deposit</option><option>withdrawal</option><option>dividend</option><option>interest</option><option>fee</option><option>buy</option><option>sell</option><option>transfer</option><option>spending</option></select>
+      </label>
+    </div>
+    <div class="pager"><button type="button" class="secondary" id="ledger-prev">Previous</button><span class="muted" id="ledger-page-label">Page 1</span><button type="button" class="secondary" id="ledger-next">Next</button></div>
+  <section id="flows"><h3>Cash-flow timeline</h3>
     <div class="hero">
       <button type="button" id="add-cashflow-toggle">+ Add cash flow</button>
       <button type="button" class="secondary" id="detect-transfers">Detect internal transfers</button>
@@ -221,91 +271,89 @@ tr.excluded td,article.excluded{opacity:.62}
     </div>
     <p class="status-line" id="cashflow-status"></p>
     <div id="flows-table"></div>
-    <h2>Monthly breakdown</h2><div id="monthly"></div></section>
-  <section id="backtest"><h2>Backtest scenario runner</h2>
-    <div class="market-strip" id="market-strip">
-      <div><strong>Market data</strong> <span class="muted" id="market-status">Checking cached prices…</span></div>
-      <button type="button" class="secondary" id="refresh-prices">Refresh</button>
-    </div>
-    <div class="chips" id="preset-chips">
-      <button type="button" data-weights="VWRL:1" data-benchmark="VWRL">100% VWRL</button>
-      <button type="button" data-weights="VWRL:0.6,VUSA:0.4" data-benchmark="VWRL">60/40 VWRL/VUSA</button>
-      <button type="button" data-weights="VUSA:1" data-benchmark="VUSA">100% S&amp;P 500 (VUSA)</button>
-      <button type="button" data-weights="VWRL:0.5,VUSA:0.5" data-benchmark="VWRL">Equal-weight</button>
-    </div>
-    <div class="saved-presets" id="saved-presets"></div>
-    <form id="scenario">
-      <label>Weights <input name="weights" id="weights" value="VWRL:0.6,VUSA:0.4" size="24"></label>
-      <label>Benchmark <input name="benchmark" id="benchmark" value="VWRL" size="8"></label>
-      <label>Rebalance
-        <select name="rebalance" id="rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
-      </label>
-      <label>Cost bps <input name="cost_bps" id="cost-bps" type="number" value="0" min="0" max="9999"></label>
-      <label class="check"><input type="checkbox" id="real-terms"> Real terms (inflation-adjusted)</label>
-      <label>CPI % <input name="cpi" id="cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
-      <button type="submit">Run backtest</button>
-    </form>
-    <div class="toolbar">
-      <label>Preset name <input id="preset-name" placeholder="All-World 100%" maxlength="80"></label>
-      <button type="button" class="secondary" id="save-preset">Save preset</button>
-      <a class="export-link" id="export-json" href="/api/export/backtest.json">Export JSON</a>
-    </div>
-    <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
-    <div id="metrics" class="grid"></div>
-    <h3>Portfolio and benchmark</h3>
-    <div class="legend"><span><i class="swatch" style="background:var(--contrib);border-top:1px dashed var(--contrib);height:0"></i>Net contributions</span><span><i class="swatch" style="background:var(--accent)"></i>Strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
-    <div class="chart-wrap"><svg id="chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Contributions, strategy and benchmark"></svg><div class="tooltip" id="chart-tip"></div></div>
-    <h3>Underwater drawdown</h3>
-    <div class="legend"><span><i class="swatch" style="background:var(--accent)"></i>Strategy</span><span><i class="swatch" style="background:var(--bench)"></i>Benchmark</span></div>
-    <div class="chart-wrap"><svg id="drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Drawdown from peak"></svg><div class="tooltip" id="drawdown-tip"></div></div>
-    <div id="compare"></div>
+    <h3>Monthly breakdown</h3><div id="monthly"></div>
+    <h3>Monthly net cash flow</h3>
+    <div class="legend"><span><i class="swatch" style="background:var(--in)"></i>Inflows</span><span><i class="swatch" style="background:var(--out)"></i>Outflows</span></div>
+    <div class="chart-wrap"><svg id="cashflow-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Monthly net cash flow"></svg><div class="tooltip" id="cashflow-tip"></div></div>
   </section>
-  <section id="compare-strategies"><h2>Compare Strategies</h2>
-    <p class="muted">Replay the same cash-flow ledger against four allocations. Edit weights, then compare.</p>
-    <div class="saved-presets" id="compare-presets"></div>
-    <div class="strategy-grid" id="strategy-editors">
-      <label>100% VWRL <input data-strategy="0" data-name="100% VWRL" value="VWRL:1"></label>
-      <label>100% VUSA <input data-strategy="1" data-name="100% VUSA" value="VUSA:1"></label>
-      <label>60/40 VWRL/VUSA <input data-strategy="2" data-name="60/40 VWRL/VUSA" value="VWRL:0.6,VUSA:0.4"></label>
-      <label>80/20 Global/Cash <input data-strategy="3" data-name="80/20 Global/Cash" value="VWRL:0.8,CASH:0.2"></label>
-    </div>
-    <div class="toolbar">
-      <label class="check"><input type="checkbox" id="compare-real"> Real terms (inflation-adjusted)</label>
-      <label>CPI % <input id="compare-cpi" type="number" value="2.5" min="0" max="25" step="0.1"></label>
-      <label>Save first strategy as <input id="compare-preset-name" placeholder="US Tilt 70/30" maxlength="80"></label>
-      <button type="button" class="secondary" id="save-compare-preset">Save preset</button>
-    </div>
-    <div class="hero"><button type="button" id="run-compare">Compare strategies</button></div>
-    <p class="status-line" id="compare-status"></p>
-    <div class="legend" id="compare-legend"></div>
-    <div class="chart-wrap"><svg id="compare-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Strategy comparison"></svg><div class="tooltip" id="compare-tip"></div></div>
-    <div id="compare-table"></div>
   </section>
-  <section id="planner"><h2>Long-Term Trajectory / Milestone Planner</h2>
-    <p class="muted">Real-terms compounding from your current portfolio. Adjust the monthly amount, expected return and target.</p>
-    <form id="planner-form">
-      <label>Starting portfolio (£) <input name="start" id="plan-start" type="number" min="0" step="any" value="0"></label>
-      <label>Monthly contribution (£) <input name="monthly" id="plan-monthly" type="number" min="0" step="any" value="500"></label>
-      <label>Expected real annual return
-        <select name="rate" id="plan-rate">
-          <option value="0.04">4%</option>
-          <option value="0.05">5%</option>
-          <option value="0.06" selected>6%</option>
-          <option value="0.07">7%</option>
-          <option value="0.08">8%</option>
-        </select>
-      </label>
-      <label>Target milestone
-        <select name="target" id="plan-target">
-          <option value="500000">£500k</option>
-          <option value="1000000" selected>£1M</option>
-          <option value="3500000">£3.5M</option>
-        </select>
-      </label>
-      <button type="submit">Project trajectory</button>
-    </form>
-    <div id="planner-cards" class="grid"></div>
-    <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Compounding trajectory"></svg><div class="tooltip" id="planner-tip"></div></div>
+  <section class="page" id="page-planning" data-page="planning" hidden>
+    <div class="page-head"><h2>Planning</h2><p class="muted">ISA allowance, contribution pace and monthly savings.</p></div>
+    <section id="isa"><h3>UK ISA allowance</h3>
+      <p class="muted">Subscriptions into ISA accounts count toward the £20,000 tax-year allowance (6 April to 5 April).</p>
+      <div id="isa-cards" class="grid"></div>
+      <div class="progress" id="isa-progress" aria-hidden="true"><span id="isa-progress-bar" style="width:0"></span></div>
+      <div class="pills" id="pace-pills"></div>
+    </section>
+    <h3>Monthly savings</h3>
+    <p class="muted">Net contributions are deposits plus transfers minus withdrawals. Interest and dividends are listed separately so they are not mixed into funding totals.</p>
+    <div class="pills" id="monthly-savings-pills"></div>
+    <div id="monthly-savings"></div>
+    <section id="planner"><h3>Long-term trajectory</h3>
+      <p class="muted">Real-terms compounding from your current portfolio. Adjust the monthly amount, expected return and target.</p>
+      <form id="planner-form">
+        <label>Starting portfolio (£) <input name="start" id="plan-start" type="number" min="0" step="any" value="0"></label>
+        <label>Monthly contribution (£) <input name="monthly" id="plan-monthly" type="number" min="0" step="any" value="500"></label>
+        <label>Expected real annual return
+          <select name="rate" id="plan-rate">
+            <option value="0.04">4%</option>
+            <option value="0.05">5%</option>
+            <option value="0.06" selected>6%</option>
+            <option value="0.07">7%</option>
+            <option value="0.08">8%</option>
+          </select>
+        </label>
+        <label>Target milestone
+          <select name="target" id="plan-target">
+            <option value="500000">£500k</option>
+            <option value="1000000" selected>£1M</option>
+            <option value="3500000">£3.5M</option>
+          </select>
+        </label>
+        <button type="submit">Project trajectory</button>
+      </form>
+      <div id="planner-cards" class="grid"></div>
+      <div class="chart-wrap"><svg id="planner-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Compounding trajectory"></svg><div class="tooltip" id="planner-tip"></div></div>
+    </section>
+  </section>
+  <section class="page" id="page-connections" data-page="connections" hidden>
+    <div class="page-head"><h2>Connections</h2><p class="muted">Save provider credentials on this host. Environment or Kubernetes secrets still win and show as Environment. Secrets are never shown again after saving.</p></div>
+    <section id="connections">
+      <div id="connections-grid" class="conn-grid"></div>
+    </section>
+    <section id="providers"><h3>Provider sync health</h3>
+      <div class="hero"><button type="button" id="sync-all-providers">Sync all</button><span class="muted">Refresh every configured provider in one tap.</span></div>
+      <div id="health"></div>
+    </section>
+    <section id="import"><h3>Import CSV</h3>
+      <p class="muted">Drop a Trading 212, IBKR Activity Statement, or Monzo CSV. Alpholio previews new versus duplicate rows before anything is written.</p>
+      <div class="card" id="import-panel">
+        <form id="csv-form">
+          <label>Provider
+            <select name="provider" id="csv-provider">
+              <option value="">Detect from file</option>
+              <option value="trading212">Trading 212</option>
+              <option value="ibkr">Interactive Brokers</option>
+              <option value="monzo">Monzo</option>
+            </select>
+          </label>
+          <div class="dropzone" id="csv-drop">Drop a CSV here, or choose a file below.</div>
+          <label>CSV file <input type="file" id="csv-file" accept=".csv,text/csv"></label>
+          <div class="actions">
+            <button type="button" class="secondary" id="csv-preview">Preview import</button>
+          </div>
+        </form>
+        <p class="status-line" id="csv-status"></p>
+        <div class="card preview-card" id="csv-preview-card">
+          <p class="preview-summary" id="csv-preview-summary"></p>
+          <div id="csv-preview-box"></div>
+          <div class="actions">
+            <button type="button" id="csv-confirm">Confirm Import</button>
+            <button type="button" class="secondary" id="csv-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </section>
 </main>
 <script>
@@ -315,6 +363,31 @@ const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\.\d+/, "").r
 let sampleMode = false;
 let pendingCsv = null;
 let lastBacktestQuery = "";
+let accountFilter = {provider:"", account:""};
+let ledgerRows = [];
+let ledgerPage = 0;
+const LEDGER_PAGE_SIZE = 25;
+const PAGES = ["overview","positions","ledger","planning","connections"];
+const PAGE_ALIASES = {isa:"planning", planner:"planning", flows:"ledger", import:"connections", providers:"connections", backtest:"overview", "compare-strategies":"overview"};
+function currentPage(){
+  const raw = (location.hash || "#overview").replace(/^#/, "").split("?")[0];
+  const name = PAGE_ALIASES[raw] || raw;
+  return PAGES.includes(name) ? name : "overview";
+}
+function showPage(name){
+  const page = PAGES.includes(name) ? name : "overview";
+  document.querySelectorAll(".page").forEach(el=>{ el.hidden = el.getAttribute("data-page") !== page; });
+  document.querySelectorAll("nav.tabs a[data-page]").forEach(link=>{
+    link.classList.toggle("active", link.getAttribute("data-page") === page);
+  });
+}
+function filterParams(){
+  const q = new URLSearchParams();
+  if(accountFilter.provider) q.set("provider", accountFilter.provider);
+  if(accountFilter.account) q.set("account", accountFilter.account);
+  return q;
+}
+window.addEventListener("hashchange", ()=>showPage(currentPage()));
 function qs(){ return sampleMode ? "sample=1" : ""; }
 function withSample(path){
   if(!sampleMode) return path;
@@ -496,6 +569,47 @@ function barChart(svg, tip, rows){
   paint(null,-1,false);
   bindChart(svg, tip, points, paint);
 }
+function renderAccountPills(accounts){
+  const host = document.getElementById("account-pills");
+  if(!host) return;
+  const items = [{provider:"", account:"", label:"All"}].concat((accounts||[]).map(a=>({
+    provider:a.provider, account:a.label, label:(a.provider==="trading212"?("Trading 212 "+a.label):a.provider==="ibkr"?"IBKR":a.provider)+" · "+a.label
+  })));
+  host.innerHTML = items.map(item=>{
+    const active = (accountFilter.provider||"")===(item.provider||"") && (accountFilter.account||"")===(item.account||"");
+    return "<button type=button data-provider='"+esc(item.provider)+"' data-account='"+esc(item.account)+"' class='"+(active?"active":"")+"'>"+esc(item.label)+"</button>";
+  }).join("");
+}
+function filteredLedger(){
+  const search = (document.getElementById("ledger-search").value||"").toLowerCase();
+  const provider = document.getElementById("ledger-provider").value;
+  const account = (document.getElementById("ledger-account").value||"").toLowerCase();
+  const type = document.getElementById("ledger-type").value;
+  return ledgerRows.filter(f=>{
+    if(provider && f.provider !== provider) return false;
+    if(account && String(f.label||"").toLowerCase().indexOf(account) < 0) return false;
+    if(type && f.flow_type !== type) return false;
+    if(!search) return true;
+    const hay = [f.description, f.kind, f.instrument, f.provider, f.label, f.flow_type].join(" ").toLowerCase();
+    return hay.indexOf(search) >= 0;
+  });
+}
+function renderLedger(){
+  const rows = filteredLedger().slice().reverse();
+  const pages = Math.max(1, Math.ceil(rows.length / LEDGER_PAGE_SIZE));
+  if(ledgerPage >= pages) ledgerPage = pages - 1;
+  if(ledgerPage < 0) ledgerPage = 0;
+  const slice = rows.slice(ledgerPage * LEDGER_PAGE_SIZE, (ledgerPage + 1) * LEDGER_PAGE_SIZE);
+  document.getElementById("ledger-page-label").textContent = "Page "+(ledgerPage+1)+" of "+pages+" · "+rows.length+" rows";
+  document.getElementById("flows-table").innerHTML = table(
+    ["When","Provider","Type","Native","GBP","Description","Actions"],
+    slice.map(f=>[when(f.occurred_at),f.provider+"/"+f.label,
+      esc(f.flow_type)+(f.internal_transfer?" <span class='badge transfer'>Internal transfer</span>":"")+(f.excluded?" <span class=badge>Excluded</span>":""),
+      f.amount+" "+f.currency, f.amount_base||"—", esc(f.description||f.kind), flowActions(f)]), true) + flowCards(slice);
+  document.querySelectorAll("#flows-table tbody tr").forEach((tr, idx)=>{
+    if(slice[idx] && slice[idx].excluded) tr.classList.add("excluded");
+  });
+}
 async function load(){
   const [overview, providers, flows] = await Promise.all([
     fetch(withSample("/api/overview")).then(r=>r.json()),
@@ -508,53 +622,65 @@ async function load(){
     document.getElementById("sample-cta").style.display = "flex";
   }
   const savings = overview.savings || {};
+  let held = {positions:[], accounts:[], cash_gbp:0, total_value_gbp:0, unconverted:[]};
+  try{ held = await fetch(withSample("/api/positions")).then(r=>r.json()); }catch(err){}
+  let planning = {};
+  try{ planning = await fetch(withSample("/api/planning")).then(r=>r.json()); }catch(err){}
+  const selectedAccounts = (held.accounts||overview.accounts||[]).filter(a=>{
+    if(accountFilter.provider && a.provider !== accountFilter.provider) return false;
+    if(accountFilter.account && a.label !== accountFilter.account) return false;
+    return true;
+  });
+  const portfolio = selectedAccounts.reduce((sum,a)=>sum+Number(a.currency==="GBP"||!a.currency? (a.total_gbp||a.total||0):0),0);
+  const contributed = Number((planning.pace||{}).net_contributions_gbp||savings.net_contributions_gbp||0);
+  const gain = portfolio - contributed;
   document.getElementById("cards").innerHTML = [
-    ["Net external flows", gbp(overview.net_external)],
-    ["Posted cash flows", overview.cash_flows],
-    ["Missing FX", overview.missing_fx],
-    ["Accounts", overview.accounts.length]
+    ["Total portfolio value", gbp(portfolio)],
+    ["Net contributions", gbp(contributed)],
+    ["Total gain", gbp(gain)],
+    ["Accounts", selectedAccounts.length]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  renderAccountPills(overview.accounts||[]);
+  const rateLabel = savings.savings_rate_label || "Savings rate";
+  const pace = planning.pace || {};
   document.getElementById("savings-pills").innerHTML = [
-    ["Net contributions", gbp(savings.net_contributions_gbp||savings.net_inflow||overview.net_external)],
-    ["Savings rate", savings.savings_rate==null?"—":pct(savings.savings_rate)],
-    ["Deposits", gbp(savings.deposits_gbp||savings.deposits)],
-    ["Transfers", gbp(savings.transfers_gbp||0)],
-    ["Withdrawals", gbp(savings.withdrawals_gbp||savings.withdrawals)]
+    ["Net contributions", gbp(pace.net_contributions_gbp||contributed)],
+    [rateLabel, savings.savings_rate==null?"—":pct(savings.savings_rate)],
+    ["Interest", gbp(savings.interest_gbp||0)],
+    ["Dividends", gbp(savings.dividends_gbp||0)],
+    ["Deposits", gbp(pace.deposits_gbp||savings.deposits_gbp||savings.deposits)],
+    ["Withdrawals", gbp(pace.withdrawals_gbp||savings.withdrawals_gbp||savings.withdrawals)]
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
+  document.getElementById("savings-note").textContent = savings.savings_rate_note || "";
   renderMonthlySavings(overview.monthly_savings||{});
   document.getElementById("export-csv").href = withSample("/api/export/cashflows.csv");
   document.getElementById("accounts").innerHTML = table(
     ["Provider","Label","Observed","Ccy","Total","Cash","Investments","Positions"],
     overview.accounts.map(a=>[a.provider,a.label,when(a.observed_at),a.currency||"—",a.total||"—",a.cash||"—",a.investments||"—",a.positions??"—"]), true) + accountCards(overview.accounts);
-  try{
-    const held = await fetch(withSample("/api/positions")).then(r=>r.json());
-    document.getElementById("positions").innerHTML = table(
-      ["Ticker","Account","Quantity","Value","Avg cost","Weight"],
-      (held.positions||[]).map(p=>[esc(p.ticker), esc(p.account), p.quantity, gbp(p.value_gbp), p.average_cost_gbp?gbp(p.average_cost_gbp):"—", p.weight_pct==null?"—":Number(p.weight_pct).toFixed(1)+"%"]), true)
-      + "<p class=muted>Cash "+gbp(held.cash_gbp)+" · total "+gbp(held.total_value_gbp)+"</p>";
-  }catch(err){ document.getElementById("positions").innerHTML = "<p class=muted>Positions unavailable.</p>"; }
+  const unconvertedNote = (held.unconverted||[]).length ? "<p class=note>"+held.unconverted.length+" foreign amount(s) are shown in native currency and omitted from GBP totals.</p>" : "";
+  document.getElementById("positions").innerHTML = table(
+    ["Ticker","Account","Quantity","Value GBP","Native","Avg cost","Weight"],
+    (held.positions||[]).map(p=>[esc(p.ticker), esc(p.account), p.quantity, p.value_gbp==null?"—":gbp(p.value_gbp), esc((p.value||"")+" "+(p.currency||"")), p.average_cost_gbp?gbp(p.average_cost_gbp):"—", p.weight_pct==null?"—":Number(p.weight_pct).toFixed(1)+"%"]), true)
+    + "<p class=muted>Cash "+gbp(held.cash_gbp)+" · total "+gbp(held.total_value_gbp)+"</p>" + unconvertedNote;
   document.getElementById("health").innerHTML = table(
     ["Provider","Label","Status","Last success","Last error","Events"],
     providers.providers.map(p=>[p.provider,p.label,"<span class="+p.status+">"+p.status+"</span>",
-      when(p.last_success_at), p.last_error||"—", p.events]));
-  const recent = flows.cash_flows.slice(-120).reverse();
-  document.getElementById("flows-table").innerHTML = table(
-    ["When","Provider","Type","Native","GBP","Description","Actions"],
-    recent.map(f=>[when(f.occurred_at),f.provider+"/"+f.label,
-      esc(f.flow_type)+(f.internal_transfer?" <span class='badge transfer'>Internal transfer</span>":"")+(f.excluded?" <span class=badge>Excluded</span>":""),
-      f.amount+" "+f.currency, f.amount_base||"—", esc(f.description||f.kind), flowActions(f)]), true) + flowCards(recent);
-  document.querySelectorAll("#flows-table tbody tr").forEach((tr, idx)=>{
-    if(recent[idx] && recent[idx].excluded) tr.classList.add("excluded");
-  });
+      when(p.last_success_at), "<span class=health-error>"+esc(p.last_error||"—")+"</span>", p.events]));
+  ledgerRows = flows.cash_flows || [];
+  renderLedger();
   const months = Object.entries(overview.monthly||{});
   document.getElementById("monthly").innerHTML = table(
     ["Month","Deposit","Withdrawal","Dividend","Interest","Fee","Spending","Transfer"],
     months.map(([m,v])=>[m,v.deposit||"0",v.withdrawal||"0",v.dividend||"0",v.interest||"0",v.fee||"0",v.spending||"0",v.transfer||"0"]), true) + monthCards(months);
   barChart(document.getElementById("cashflow-chart"), document.getElementById("cashflow-tip"), monthFlows(overview.monthly));
-  const total = (overview.accounts||[]).reduce((sum,a)=>sum+Number(a.total||0),0);
+  const total = (overview.accounts||[]).reduce((sum,a)=>sum+Number(a.currency==="GBP"?a.total||0:0),0);
   if(total) document.getElementById("plan-start").value = String(Math.round(total));
   await loadPlanning();
   await loadMarketStatus();
+  if(overview.has_funding || sampleMode){
+    await runBacktest();
+    await runCompare();
+  }
 }
 async function runBacktest(ev){
   if(ev) ev.preventDefault();
@@ -562,6 +688,8 @@ async function runBacktest(ev){
   const data = new FormData(form);
   const q = new URLSearchParams(data);
   if(sampleMode) q.set("sample","1");
+  if(accountFilter.provider) q.set("provider", accountFilter.provider);
+  if(accountFilter.account) q.set("account", accountFilter.account);
   const realOn = document.getElementById("real-terms").checked;
   q.set("real", realOn ? "1" : "0");
   q.set("cpi", String((Number(document.getElementById("cpi").value)||2.5)/100));
@@ -581,6 +709,24 @@ async function runBacktest(ev){
     ["XIRR", pct(m.xirr)], ["Real XIRR", pct(m.real_xirr)], ["TWR", pct(m.twr)],
     ["Max drawdown", pct(m.max_drawdown)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  const actualMetrics = (body.actual_portfolio||{}).metrics || {};
+  const strategyMetrics = (body.strategy||{}).metrics || {};
+  const cardsHost = document.getElementById("cards");
+  if(cardsHost){
+    const portfolioText = (cardsHost.querySelectorAll("strong")[0]||{}).textContent;
+    const portfolio = Number(String(portfolioText||"").replace(/[^0-9.-]/g,"")) || Number(actualMetrics.terminal_value||0);
+    const contributed = Number(strategyMetrics.net_contributions||0);
+    const gain = portfolio - contributed;
+    const xirr = actualMetrics.xirr!=null ? actualMetrics.xirr : strategyMetrics.xirr;
+    const accountCount = (cardsHost.querySelectorAll("strong")[3]||{}).textContent || "—";
+    cardsHost.innerHTML = [
+      ["Total portfolio value", gbp(portfolio)],
+      ["Net contributions", gbp(contributed)],
+      ["Total gain", gbp(gain)],
+      ["Accounts", accountCount],
+      ["XIRR", pct(xirr)]
+    ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  }
   document.getElementById("compare").innerHTML = table(
     ["Book","Terminal","XIRR","Real XIRR","TWR"],
     [["Strategy", gbp(realOn?body.comparison.strategy_real_terminal:body.comparison.strategy_terminal), pct(body.comparison.strategy_xirr), pct(body.comparison.strategy_real_xirr), pct(body.comparison.strategy_twr)],
@@ -776,7 +922,7 @@ async function runCompare(){
   const realOn = document.getElementById("compare-real").checked;
   const res = await fetch(withSample("/api/backtest/compare"), {
     method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, cpi: String((Number(document.getElementById("compare-cpi").value)||2.5)/100)})
+    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, cpi: String((Number(document.getElementById("compare-cpi").value)||2.5)/100), provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
   });
   const body = await res.json();
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
@@ -868,7 +1014,10 @@ function renderMonthlySavings(summary){
     ["Inflows", gbp(totals.inflows)],
     ["Outflows", gbp(totals.outflows)],
     ["Net savings", gbp(totals.net)],
-    ["Savings rate", totals.savings_rate==null?"—":pct(totals.savings_rate)],
+    [totals.savings_rate_label || "Savings rate", totals.savings_rate==null?"—":pct(totals.savings_rate)],
+    ["Net contributions", gbp(totals.net_contributions)],
+    ["Interest", gbp(totals.interest||0)],
+    ["Dividends", gbp(totals.dividends||0)],
     ["ISA net", gbp((accounts.isa||{}).net)],
     ["GIA net", gbp((accounts.gia||{}).net)],
     ["Cash net", gbp((accounts.cash||{}).net)]
@@ -921,18 +1070,33 @@ document.getElementById("compare-presets").addEventListener("click", ev=>{
   const button = ev.target.closest("button[data-weights]");
   if(button){ applyPreset(button, false); runCompare(); }
 });
+showPage(currentPage());
+if(!location.hash) history.replaceState(null, "", "#overview");
+document.getElementById("account-pills").addEventListener("click", ev=>{
+  const button = ev.target.closest("button[data-provider],button[data-account]");
+  if(!button) return;
+  accountFilter = {provider: button.getAttribute("data-provider")||"", account: button.getAttribute("data-account")||""};
+  load().catch(()=>{});
+});
+["ledger-search","ledger-provider","ledger-account","ledger-type"].forEach(id=>{
+  document.getElementById(id).addEventListener("input", ()=>{ ledgerPage = 0; renderLedger(); });
+  document.getElementById(id).addEventListener("change", ()=>{ ledgerPage = 0; renderLedger(); });
+});
+document.getElementById("ledger-prev").onclick = ()=>{ ledgerPage -= 1; renderLedger(); };
+document.getElementById("ledger-next").onclick = ()=>{ ledgerPage += 1; renderLedger(); };
 load().then(()=>{
   const status = document.getElementById("compare-status");
   status.className = "status-line muted";
   status.textContent = "Preview the sample portfolio or import funding, then compare strategies.";
   loadPresets().catch(()=>{});
+  showPage(currentPage());
 }).catch(err=>{document.getElementById("cards").innerHTML="<p class=err>Ledger unavailable.</p>";});
 loadConnections().catch(()=>{document.getElementById("connections-grid").innerHTML="<p class=err>Connections unavailable.</p>";});
 
 function sourceLabel(source){
-  if(source==="env") return "Configured via environment";
-  if(source==="saved") return "Saved on this host";
-  if(source==="mixed") return "Environment overrides saved values";
+  if(source==="env") return "Environment";
+  if(source==="saved") return "Saved";
+  if(source==="mixed") return "Environment + saved";
   return "Not configured";
 }
 function hintText(field){
@@ -947,18 +1111,20 @@ async function api(path, options){
 }
 function setStatus(id, text, ok){
   const el = document.getElementById(id);
+  if(!el) return;
   el.className = "status-line "+(ok===true?"ok":ok===false?"err":"muted");
   el.textContent = text || "";
 }
 function esc(value){
   return String(value||"").replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;"}[c]||"&quot;"));
 }
-function fieldInput(name, label, type, placeholder, value){
-  return "<label>"+label+"<input name='"+name+"' type='"+type+"' autocomplete='off' spellcheck='false' placeholder='"+esc(placeholder)+"' value='"+esc(value)+"'></label>";
+function fieldInput(name, label, type, placeholder, value, extra){
+  return "<label>"+label+"<input name='"+name+"' type='"+type+"' autocomplete='off' spellcheck='false' placeholder='"+esc(placeholder)+"' value='"+esc(value)+"'"+(extra||"")+"></label>";
 }
 function cardShell(id, title, badge, steps, formHtml, extra){
   return "<article class='card conn-card' id='card-"+id+"'><h3>"+title+(badge?"<span class=badge>"+badge+"</span>":"")+"</h3>"+
-    "<ol class=steps>"+steps.map(s=>"<li>"+s+"</li>").join("")+"</ol>"+formHtml+(extra||"")+
+    (extra && extra.last_error ? "<p class='status-line err'>Last sync error: "+esc(extra.last_error)+"</p>" : "")+
+    "<ol class=steps>"+steps.map(s=>"<li>"+s+"</li>").join("")+"</ol>"+formHtml+(extra && extra.html ? extra.html : "")+
     "<div class=actions>"+
     "<button type=button data-act=test data-provider='"+id+"'>Test connection</button>"+
     "<button type=button data-act=sync data-provider='"+id+"'>Sync now</button>"+
@@ -973,17 +1139,17 @@ function renderConnections(data){
     cardShell("isa","Trading 212 ISA", sourceLabel(isa.source), t212steps,
       "<form data-save='isa'>"+fieldInput("api_key","API key","password", hintText(isa.api_key))+
       fieldInput("secret_key","API secret","password", hintText(isa.secret_key))+
-      "<button type=submit>Save ISA credentials</button></form>"),
+      "<button type=submit>Save ISA credentials</button></form>", {last_error: isa.last_error}),
     cardShell("invest","Trading 212 Invest", sourceLabel(invest.source), t212steps,
       "<form data-save='invest'>"+fieldInput("api_key","API key","password", hintText(invest.api_key))+
       fieldInput("secret_key","API secret","password", hintText(invest.secret_key))+
-      "<button type=submit>Save Invest credentials</button></form>"),
+      "<button type=submit>Save Invest credentials</button></form>", {last_error: invest.last_error}),
     cardShell("ibkr","IBKR Flex", sourceLabel(ibkr.source),
-      ["Open IBKR Client Portal.","Go to Performance & Reports → Flex Queries.","Create an Activity Flex Query with Cash Transactions, Trades and Open Positions.","Enable Flex Web Service and paste the token plus query ID."],
+      ["Open IBKR Client Portal.","Go to Performance & Reports → Flex Queries.","Create an Activity Flex Query that includes Account Information, Net Asset Value (NAV) in Base, Cash Transactions, Trades and Open Positions.","Set Period to Last 365 Calendar Days.","Enable Flex Web Service and paste the token plus numeric query ID."],
       "<form data-save='ibkr'>"+fieldInput("flex_token","Flex token","password", hintText(ibkr.flex_token))+
-      fieldInput("flex_query_id","Flex query ID","text", hintText(ibkr.flex_query_id), ibkr.flex_query_id.value||"")+
+      fieldInput("flex_query_id","Flex query ID","text", hintText(ibkr.flex_query_id), ibkr.flex_query_id.value||"", " inputmode='numeric' pattern='[0-9]+'")+
       fieldInput("account_id","Account ID (optional)","text", "", ibkr.account_id.value||"")+
-      "<button type=submit>Save IBKR credentials</button></form>"),
+      "<button type=submit>Save IBKR credentials</button></form>", {last_error: ibkr.last_error}),
     cardShell("monzo","Monzo", sourceLabel(monzo.source),
       ["Open developers.monzo.com and create a New OAuth Client.","Choose Confidential.","Paste the callback URL below into the client settings.","Save the client ID and secret, then tap Connect Monzo."],
       "<div class=copy-row><input id=monzo-callback readonly>"+
@@ -995,7 +1161,7 @@ function renderConnections(data){
       "<p class=muted>"+(monzo.authorized?"Authorised. Approve access in the Monzo app if Test asks you to.":"Not authorised yet.")+"</p>"+
       "<form data-save='monzo' id=monzo-account-form>"+
       "<label>Account<select name=account_id id=monzo-account><option value=''>Auto-discover after connect</option></select></label>"+
-      "<button type=submit class=secondary>Save account</button></form>")
+      "<button type=submit class=secondary>Save account</button></form>", {last_error: monzo.last_error, html: ""})
   ].join("");
   document.getElementById("monzo-callback").value = monzo.callback_url || data.callback_url || "";
   document.getElementById("copy-callback").onclick = async ()=>{
@@ -1087,6 +1253,10 @@ document.getElementById("connections-grid").addEventListener("submit", async ev=
   ev.preventDefault();
   const provider = form.getAttribute("data-save");
   const payload = Object.fromEntries(new FormData(form).entries());
+  if(provider==="ibkr" && payload.flex_query_id && !/^\d+$/.test(payload.flex_query_id.trim())){
+    setStatus("status-ibkr", "IBKR Flex Query ID must be numeric digits only.", false);
+    return;
+  }
   try{
     renderConnections(await api("/api/connections/"+provider,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}));
     setStatus("status-"+provider,"Saved.", true);
@@ -1107,7 +1277,7 @@ document.getElementById("connections-grid").addEventListener("click", async ev=>
     const result = await api("/api/connections/"+provider+"/"+act,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     setStatus("status-"+provider, result.message || "Done.", true);
     if(provider==="monzo") fillMonzoAccounts(result);
-    if(act==="sync") load().catch(()=>{});
+    if(act==="sync"){ load().catch(()=>{}); loadConnections().catch(()=>{}); }
   }catch(err){ setStatus("status-"+provider, err.message, false); }
 });
 </script>

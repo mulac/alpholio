@@ -128,7 +128,8 @@ Identical replays reuse existing records. Conflicting identities, observations o
 events abort the batch, except for supported Monzo status and metadata changes.
 An explicit corrections workflow is still needed for restated broker reports.
 Each run links to content-addressed source payloads. The cursor moves only after
-successful ingestion. A failed run stores the error class without response details.
+successful ingestion. A failed run stores a redacted `Class: message` string
+without tokens or response payloads.
 
 ## Container
 
@@ -149,6 +150,8 @@ manual row. `POST /api/cashflows/detect-transfers` persists internal-transfer
 pairs. `POST /api/prices/refresh` reloads cached quotes from the earliest cash-flow
 date (or 2019-01-01) through today and reports offline errors without crashing.
 `GET /api/positions` returns current holdings, cash and total value. Mutations check Origin and never write sample data.
+Optional `provider` and `account` query parameters on `/api/backtest` and
+`/api/backtest/compare` replay one account; omit them for the combined portfolio.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
 serve a read-only Streamable HTTP MCP endpoint with no redirects. Keep the
 service on the tailnet. Do not publish the volume, token file or status page.
@@ -162,10 +165,15 @@ Set `DB`, `ALPHOLIO_HOST`, `ALPHOLIO_PORT`, `SYNC_ACCOUNTS` (comma-separated
 `isa`, `invest`, `monzo`, `ibkr`) and `SYNC_INTERVAL` (seconds, `0` disables
 automatic sync). Mount a writable volume at `/data`. Open **Connections** on
 the dashboard to paste Trading 212, IBKR Flex and Monzo credentials. They are
-stored in `/data/connections.json` with mode `0600`. Environment variables and
-Kubernetes Secrets still take precedence and appear as configured via
-environment. `GET /api/connections` returns only status, masked hints, source
-and last sync details. For Monzo, save the confidential client, copy the
+stored in `/data/connections.json` with mode `0600`. If Kubernetes remounts that
+file as `0660` and the process owns it, Alpholio tightens the mode back to
+`0600` on load. Environment variables and Kubernetes Secrets still take
+precedence and appear as Environment. Saved credentials appear as Saved and can
+be updated or cleared without restarting the process. `GET /api/connections`
+returns only status, masked hints, source and last sync details. IBKR Flex Query
+IDs must be numeric. `POST /api/connections/ibkr/test` fetches the generated
+statement and checks Account Information, NAV, Trades, Cash Transactions and
+Open Positions. For Monzo, save the confidential client, copy the
 callback URL shown in the UI, then use **Connect Monzo**. Approve access in
 the Monzo app. Alpholio refreshes the saved token during later syncs.
 `MONZO_TOKEN_SEED` can still point at a read-only Secret mount used only when
@@ -219,6 +227,10 @@ The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
 versus benchmark terminals. Fixture prices are total-return series in GBP.
 
+The dashboard is split into Overview, Positions, Ledger, Planning and
+Connections. Hash routes such as `#ledger` survive refresh and the back button.
+The overview stays limited to portfolio value, contributions, gain, XIRR, an
+account filter, the actual-versus-benchmark chart and a compact strategy table.
 The dashboard draws interactive SVG charts for contributions versus strategy
 and benchmark, underwater drawdown, and monthly cash flow. Preset chips run
 `100% VWRL`, `60/40 VWRL/VUSA`, `100% S&P 500 (VUSA)` and equal-weight with

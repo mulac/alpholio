@@ -351,11 +351,13 @@ def handler_for(status):
                         return
                     if path == "/api/cashflows":
                         provider = (query.get("provider") or [None])[0]
+                        account = (query.get("account") or query.get("label") or [None])[0]
                         flow_type = (query.get("flow_type") or [None])[0]
                         start = (query.get("start") or [None])[0]
                         end = (query.get("end") or [None])[0]
                         limit = (query.get("limit") or [None])[0]
-                        rows = cash_flows(db, provider=provider, flow_type=flow_type,
+                        rows = cash_flows(db, provider=provider, label=account,
+                                          flow_type=flow_type,
                                           start=start, end=end, limit=limit)
                         self._send(200, _json(dict(sample=sample, base_currency="GBP",
                                                    cash_flows=rows)),
@@ -386,14 +388,18 @@ def handler_for(status):
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
                         prices, source = _prices(status.settings, symbols, live=live, db=db)
                         requested = _requested_as_of(as_of)
+                        provider = (query.get("provider") or [None])[0]
+                        account = (query.get("account") or [None])[0]
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
-                                     price_source=source)
+                                     price_source=source, provider=provider, account=account)
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
+                        payload["provider"] = provider
+                        payload["account"] = account
                         self._send(200, _json(payload), "application/json")
                         return
                     if path == "/api/presets":
@@ -419,14 +425,18 @@ def handler_for(status):
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
                         prices, source = _prices(status.settings, symbols, live=live, db=db)
                         requested = _requested_as_of(as_of)
+                        provider = (query.get("provider") or [None])[0]
+                        account = (query.get("account") or [None])[0]
                         result = run(db, prices, weights=weights, benchmark=benchmark,
                                      rebalance=rebalance, cost_bps=cost_bps,
                                      as_of=requested,
                                      real=_real(query), cpi=_cpi(query),
-                                     price_source=source)
+                                     price_source=source, provider=provider, account=account)
                         payload = result.as_dict()
                         payload["sample"] = sample
                         payload["price_source"] = source
+                        payload["provider"] = provider
+                        payload["account"] = account
                         self._send(200, backtest_json(payload), "application/json", extra={
                             "Content-Disposition": 'attachment; filename="alpholio-backtest.json"',
                         })
@@ -575,14 +585,18 @@ def handler_for(status):
                 symbols.extend(spec["weights"])
             prices, source = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db)
             requested = _requested_as_of(as_of)
+            provider = body.get("provider") or (query.get("provider") or [None])[0]
+            account = body.get("account") or (query.get("account") or [None])[0]
             payload = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=requested,
                 real=_real(query, body), cpi=_cpi(query, body),
-                price_source=source,
+                price_source=source, provider=provider, account=account,
             )
             payload["sample"] = sample
             payload["price_source"] = source
+            payload["provider"] = provider
+            payload["account"] = account
             self._send(200, _json(payload), "application/json")
 
         def _open_ledger(self, sample):
@@ -727,8 +741,8 @@ def handler_for(status):
                 return
 
             def prices_loader(symbols):
-                series, _source = _prices(status.settings, symbols, live=False)
-                return series
+                series, source = _prices(status.settings, symbols, live=False)
+                return series, source
 
             payload, code = handle_rpc(status.settings, message, prices_loader)
             if payload is None:

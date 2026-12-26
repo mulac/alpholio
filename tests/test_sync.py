@@ -60,7 +60,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.scalar("SELECT cursor FROM accounts"), "a")
         self.assertEqual(self.scalar("SELECT count(*) FROM source_records"), 2)
         self.assertEqual(self.scalar("SELECT count(*) FROM snapshots"), 1)
-        self.assertEqual(self.scalar("SELECT error_type FROM sync_runs WHERE id=2"), "ValueError")
+        self.assertTrue(self.scalar("SELECT error_type FROM sync_runs WHERE id=2").startswith("ValueError"))
 
     def test_account_identity(self):
         self.ingest()
@@ -109,7 +109,9 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(httpx.HTTPStatusError):
             sync(self.db, provider)
         self.assertEqual(self.scalar("SELECT count(*) FROM accounts"), 0)
-        self.assertEqual(self.scalar("SELECT error_type FROM sync_runs"), "HTTPStatusError")
+        error = self.scalar("SELECT error_type FROM sync_runs")
+        self.assertTrue(error.startswith("HTTPStatusError"))
+        self.assertNotIn("secret", error)
 
     def test_currency_mismatch(self):
         with self.assertRaises(ValueError):

@@ -53,12 +53,22 @@ class ConnectionStoreTests(unittest.TestCase):
         self.assertEqual(saved["isa"]["trading212_isa_api_key"], ISA_KEY)
         self.assertNotIn(ISA_KEY, path.read_text()[:0])
 
-    def test_broad_permissions_are_rejected(self):
+    def test_broad_permissions_are_tightened_when_owned(self):
         path = connections_path(self.settings)
         path.write_text("{}")
         path.chmod(0o644)
-        with self.assertRaises(Exception):
-            load_saved(self.settings)
+        saved = load_saved(self.settings)
+        self.assertEqual(saved["isa"], {})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_broad_permissions_are_rejected_for_other_owners(self):
+        path = connections_path(self.settings)
+        path.write_text("{}")
+        path.chmod(0o660)
+        from unittest.mock import patch
+        with patch("alpholio.connections.os.getuid", return_value=path.stat().st_uid + 1):
+            with self.assertRaises(Exception):
+                load_saved(self.settings)
 
     def test_env_overrides_saved_credentials(self):
         save_provider(self.settings, "isa", dict(api_key="saved-key", secret_key="saved-secret"))
@@ -205,10 +215,19 @@ class ConnectionHttpTests(unittest.TestCase):
 
     def test_ibkr_test_endpoint_mocked(self):
         save_provider(self.settings, "ibkr", dict(flex_token=FLEX_TOKEN, flex_query_id=FLEX_QUERY))
-        self.status.transports = {"flex": lambda token, query: FLEX_OK}
+        from test_ibkr import REPORT
+
+        def flex(token, query):
+            if query == FLEX_QUERY:
+                return FLEX_OK
+            return REPORT
+
+        self.status.transports = {"flex": flex}
         status, raw, _ = self.request("POST", "/api/connections/ibkr/test", {})
         self.assertEqual(status, 200)
-        self.assertIn("IBKR", json.loads(raw)["message"])
+        body = json.loads(raw)
+        self.assertIn("IBKR", body["message"])
+        self.assertIn("Account Information", body["sections"])
         self.assertNotIn(FLEX_TOKEN, raw.decode())
 
     def test_sync_endpoint_reports_event_count(self):

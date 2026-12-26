@@ -19,7 +19,7 @@ from alpholio.connections import (
     save_provider,
     with_saved_credentials,
 )
-from alpholio.custodians.ibkr import FlexError, failure, request, xml
+from alpholio.custodians.ibkr import FlexError, download, inspect_statement
 from alpholio.custodians.monzo import MonzoError
 from alpholio.custodians.monzo_auth import BASE, Tokens
 from alpholio.custodians.trading212 import BASE as T212_BASE
@@ -119,18 +119,23 @@ def test_ibkr(settings, *, transport=None):
     effective = _require(settings, "ibkr")
     token = effective.ibkr_flex_token.get_secret_value()
     query = effective.ibkr_flex_query_id
+    if not str(query or "").isdigit():
+        raise ConnectionError("IBKR Flex Query ID must be numeric digits only")
     try:
-        if transport is None:
-            root = xml(request("SendRequest", token, query))
-        else:
-            root = xml(transport(token, query))
-        ref = root.findtext("ReferenceCode")
-        if (root.tag not in {"FlexStatementResponse", "FlexWebServiceResponse"}
-                or root.findtext("Status") != "Success" or not ref):
-            failure(root)
+        body = download(token, query, transport=transport)
+        report = inspect_statement(
+            body, account_id=effective.ibkr_account_id, timezone=effective.ibkr_timezone,
+        )
     except FlexError as exc:
         raise ConnectionError(str(exc)) from None
-    return dict(ok=True, message="Connected to IBKR Flex")
+    if not report["ok"]:
+        raise ConnectionError(report["error"])
+    result = dict(ok=True, message="Connected to IBKR Flex",
+                  sections=report["sections"], warnings=report["warnings"],
+                  from_date=report.get("from_date"), to_date=report.get("to_date"))
+    if report["warnings"]:
+        result["message"] = "Connected to IBKR Flex. " + " ".join(report["warnings"])
+    return result
 
 
 def _monzo_tokens(settings, *, transport=None):
@@ -274,12 +279,16 @@ def sync_all(settings, *, transports=None):
             results.append(dict(provider=name, ok=False, error="Sync failed", events=0))
     succeeded = sum(1 for item in results if item["ok"])
     events = sum(int(item.get("events") or 0) for item in results)
+    failed = [item for item in results if not item["ok"]]
     if not results:
         summary = "No configured providers to sync"
     elif succeeded == len(results):
         summary = f"Synced {succeeded} provider{'s' if succeeded != 1 else ''} · {events} transactions"
     else:
-        summary = f"Synced {succeeded}/{len(results)} providers · {events} transactions"
+        details = "; ".join(f"{item['provider']}: {item.get('error') or 'Sync failed'}"
+                            for item in failed)
+        summary = (f"Synced {succeeded}/{len(results)} providers · {events} transactions"
+                   + (f" · {details}" if details else ""))
     return dict(ok=succeeded == len(results), summary=summary,
                 synced=succeeded, failed=len(results) - succeeded, events=events,
                 results=results)
