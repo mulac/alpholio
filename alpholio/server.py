@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import date
+from decimal import Decimal
 from email.parser import BytesParser
 from email.policy import HTTP
 from html import escape
@@ -21,6 +22,7 @@ from alpholio.assets import (
     manifest_bytes,
 )
 from alpholio.backtest.engine import compare_strategies, parse_strategy_list, parse_weights, run
+from alpholio.backtest.yearly import yearly_analytics
 from alpholio.backtest.metrics import parse_cpi
 from alpholio.backtest.prices import PriceError, price_status, refresh_prices, resolve_prices
 from alpholio.connection_actions import (
@@ -47,7 +49,13 @@ from alpholio.ledger import cash_flows, current_positions, overview, provider_he
 from alpholio.macro import default_cache_path, load_macro, macro_status, refresh_macro
 from alpholio.manual import ManualError, add_cashflow, delete_cashflow, patch_cashflow
 from alpholio.mcp import MAX_MCP_BODY, handle_rpc
-from alpholio.planning import planning_snapshot, project_wealth, sample_as_of
+from alpholio.planning import (
+    contribution_pace,
+    planning_snapshot,
+    portfolio_value,
+    sample_as_of,
+)
+from alpholio.projection import projection_summary
 from alpholio.presets import PresetError, delete_preset, list_presets, save_preset
 from alpholio.sample import build_sample_db, is_sample
 from alpholio.sync import ingest_configured, prepare_storage
@@ -117,6 +125,13 @@ def parse_multipart(content_type, body):
 
 def _json(data):
     return json.dumps(data, default=str)
+
+
+def _positive(value):
+    try:
+        return Decimal(str(value or 0)) > 0
+    except Exception:
+        return False
 
 
 def _flag(query, name, default="0"):
@@ -459,6 +474,9 @@ def handler_for(status):
                     if path == "/api/backtest/compare":
                         self._compare(db, sample, query)
                         return
+                    if path == "/api/backtest/yearly":
+                        self._yearly(db, sample, query)
+                        return
                     if path in {"/api/isa", "/api/planning"}:
                         as_of = query.get("as_of", [None])[0]
                         day = date.fromisoformat(as_of) if as_of else (
@@ -474,13 +492,7 @@ def handler_for(status):
                             self._send(200, _json(payload), "application/json")
                         return
                     if path == "/api/projection":
-                        start = (query.get("start") or ["0"])[0]
-                        monthly = (query.get("monthly") or ["0"])[0]
-                        rate = (query.get("rate") or query.get("annual_rate") or ["0.06"])[0]
-                        target = (query.get("target") or [None])[0]
-                        payload = project_wealth(start=start, monthly=monthly,
-                                                 annual_rate=rate, target=target)
-                        payload["sample"] = sample
+                        payload = self._projection_payload(db, sample, query)
                         self._send(200, _json(payload), "application/json")
                         return
                 finally:
@@ -505,6 +517,9 @@ def handler_for(status):
             try:
                 if path == "/api/backtest/compare":
                     self._compare_post()
+                    return
+                if path == "/api/backtest/yearly":
+                    self._yearly_post()
                     return
                 if path == "/api/projection":
                     self._projection_post()
@@ -632,14 +647,101 @@ def handler_for(status):
             finally:
                 db.close()
 
-        def _projection_post(self):
-            body = self._read_json()
-            payload = project_wealth(
-                start=body.get("start") or 0,
-                monthly=body.get("monthly") or 0,
-                annual_rate=body.get("rate") or body.get("annual_rate") or "0.06",
-                target=body.get("target"),
+        def _projection_defaults(self, db, sample):
+            configured = () if sample else configured_accounts(status.settings)
+            as_of = sample_as_of(db) if sample else None
+            wealth = portfolio_value(db, configured)
+            pace = contribution_pace(db, as_of=as_of)
+            monthly = pace["avg_12m"] if _positive(pace.get("avg_12m")) else pace.get("avg_3m")
+            return wealth.get("value") or "0", monthly or "0"
+
+        def _projection_payload(self, db, sample, query, body=None):
+            body = body or {}
+            start = body.get("start")
+            if start is None:
+                start = (query.get("start") or [None])[0]
+            monthly = body.get("monthly")
+            if monthly is None:
+                monthly = (query.get("monthly") or [None])[0]
+            if start in (None, "") or monthly in (None, ""):
+                default_start, default_monthly = self._projection_defaults(db, sample)
+                if start in (None, ""):
+                    start = default_start
+                if monthly in (None, ""):
+                    monthly = default_monthly
+            payload = projection_summary(
+                start=start,
+                monthly=monthly,
+                horizon=body.get("horizon") or (query.get("horizon") or [None])[0],
+                target=body.get("target") if "target" in body else (query.get("target") or ["1000000"])[0],
+                conservative=body.get("conservative") or (query.get("conservative") or [None])[0],
+                base=body.get("base") or (query.get("base") or [None])[0],
+                optimistic=body.get("optimistic") or (query.get("optimistic") or [None])[0],
+                rate=body.get("rate") or body.get("annual_rate")
+                or (query.get("rate") or query.get("annual_rate") or [None])[0],
             )
+            payload["sample"] = sample
+            return payload
+
+        def _yearly(self, db, sample, query, body=None):
+            body = body or {}
+            raw = body.get("strategies")
+            if raw is None:
+                raw = (query.get("strategies") or [None])[0]
+            specs = parse_strategy_list(raw)
+            rebalance = body.get("rebalance") or (query.get("rebalance") or ["on_flow"])[0]
+            cost_bps = int(body.get("cost_bps") if body.get("cost_bps") is not None
+                           else (query.get("cost_bps") or ["0"])[0])
+            as_of = body.get("as_of") or query.get("as_of", [None])[0]
+            live_flag = body.get("live")
+            if live_flag is None:
+                live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
+            else:
+                live = str(live_flag).lower() in {"1", "true", "yes"}
+            symbols = ["CASH"]
+            for spec in specs:
+                symbols.extend(spec["weights"])
+            prices, source = _prices(status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db)
+            requested = _requested_as_of(as_of)
+            provider = body.get("provider") or (query.get("provider") or [None])[0]
+            account = body.get("account") or (query.get("account") or [None])[0]
+            compared = compare_strategies(
+                db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
+                as_of=requested,
+                real=True, cpi=_cpi(query, body),
+                price_source=source, provider=provider, account=account,
+                macro=load_macro(cache_path=_macro_cache_path(status.settings)),
+            )
+            compared["sample"] = sample
+            compared["price_source"] = source
+            payload = yearly_analytics(
+                compared, snapshot=load_macro(cache_path=_macro_cache_path(status.settings)))
+            payload["sample"] = sample
+            payload["price_source"] = source
+            payload["provider"] = provider
+            payload["account"] = account
+            self._send(200, _json(payload), "application/json")
+
+        def _yearly_post(self):
+            query = parse_qs(urlsplit(self.path).query)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self._read_json() if length else {}
+            sample = is_sample(query) or bool(body.get("sample"))
+            db = self._open_ledger(sample)
+            try:
+                self._yearly(db, sample, query, body)
+            finally:
+                db.close()
+
+        def _projection_post(self):
+            query = parse_qs(urlsplit(self.path).query)
+            body = self._read_json()
+            sample = is_sample(query) or bool(body.get("sample"))
+            db = self._open_ledger(sample)
+            try:
+                payload = self._projection_payload(db, sample, query, body)
+            finally:
+                db.close()
             self._send(200, _json(payload), "application/json")
 
         def _sync_all(self):

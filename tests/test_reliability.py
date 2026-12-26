@@ -307,6 +307,7 @@ class DashboardMarkupTests(unittest.TestCase):
         for token in ("#overview", "#positions", "#ledger", "#planning", "#connections",
                       "Last 365 Calendar Days", "Account Information",
                       "Net Asset Value (NAV) in Base", "inputmode='numeric'",
-                      "Compare Strategies", "Import CSV"):
+                      "Compare Strategies", "Import CSV", "Year-by-year",
+                      "Real-GBP goal simulator", "Currency exposure"):
             self.assertIn(token, PAGE)
         self.assertNotIn(FLEX_TOKEN, PAGE)

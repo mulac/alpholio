@@ -137,7 +137,7 @@ The image runs as UID 1000, stores the ledger at `/data/alpholio.sqlite` and
 listens on `8080`. `GET /healthz` is liveness. `GET /readyz` opens the database.
 `GET /` is the dashboard. `GET /api/status`, `/api/overview`, `/api/providers`,
 `/api/cashflows`, `/api/backtest`, `/api/backtest/compare`, `/api/isa`,
-`/api/planning`, `/api/projection`, `/api/presets`, `/api/prices/status`,
+`/api/planning`, `/api/projection`, `/api/backtest/yearly`, `/api/presets`, `/api/prices/status`,
 `/api/export/cashflows.csv`, `/api/export/backtest.json` and `/api/macro/status`
 are read-only JSON or downloads. Pass `sample=1` to preview an in-memory sample
 ledger without writing to SQLite. `POST /api/import/csv/preview` parses a Trading
@@ -151,7 +151,8 @@ pairs. `POST /api/prices/refresh` reloads cached quotes from the earliest cash-f
 date (or 2019-01-01) through today, refreshes official ONS CPIH and Bank of
 England Bank Rate into `/data/macro-cache.json`, and reports offline errors
 without crashing.
-`GET /api/positions` returns current holdings, cash and total value. Mutations check Origin and never write sample data.
+`GET /api/positions` returns current holdings, cash, total value, concentration
+(top holding, top 3, cash weight) and currency exposure. Mutations check Origin and never write sample data.
 Optional `provider` and `account` query parameters on `/api/backtest` and
 `/api/backtest/compare` replay one account; omit them for the combined portfolio.
 `POST /api/connections/sync-all` refreshes every configured provider. `POST /mcp` and `POST /mcp/`
@@ -251,8 +252,14 @@ replays the same ledger against `100% VWRP Global Acc`, `100% VUAG S&P 500 Acc`,
 The UK ISA panel tracks
 subscriptions from 6 April to 5 April against the £20,000 allowance, days left
 in the tax year, and trailing 3-, 6- and 12-month contribution pace. The
-milestone planner compounds a starting portfolio and monthly amount at a
-chosen real return toward £500k, £1M or £3.5M. If the ledger has no funding
+Planning tab includes a real-GBP goal simulator: starting value, monthly
+contribution, a 5–30 year horizon, Conservative 3% / Base 5% / Optimistic 7%
+real-return bands, years to a £500k / £1M / £3.5M target, and an ISA
+(£20,000 tax-free) versus GIA (24% CGT above the £3,000 allowance)
+illustration. `GET /api/projection` defaults to the live portfolio and recent
+contribution pace. Calendar-year nominal and CPIH-real returns, max drawdown
+and recovery days sit in a collapsed **Year-by-year & drawdowns** panel under
+the strategy table so Overview stays quiet. If the ledger has no funding
 yet, **Preview with sample portfolio** loads 24 months of invented ISA,
 Invest, IBKR and Monzo history in memory. A **Sample data** banner stays
 visible until you exit preview. **Sync all** refreshes every configured
@@ -274,8 +281,8 @@ Re-importing the same file is idempotent. Uploads are capped at 10 MB and
 require a matching Origin.
 
 Read-only MCP tools at `/mcp` and `/mcp/`: `portfolio_overview`,
-`list_cashflows`, `run_backtest`, `compare_strategies`, `planning_summary`
-and `provider_status`.
+`list_cashflows`, `run_backtest`, `compare_strategies`, `planning_summary`,
+`project_wealth` and `provider_status`.
 The endpoint never returns secrets or tokens and never writes to the ledger.
 
 ## Offline checks

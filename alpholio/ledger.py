@@ -498,7 +498,7 @@ def current_positions(db):
             item["weight_pct"] = number(Decimal(item["value_gbp"]) / weight_base * Decimal(100))
         else:
             item["weight_pct"] = "0"
-    return dict(
+    payload = dict(
         positions=holdings,
         accounts=accounts,
         cash_gbp=number(cash_total),
@@ -507,3 +507,6 @@ def current_positions(db):
         unconverted=unconverted,
         unconverted_count=len(unconverted),
     )
+    from alpholio.concentration import concentration_metrics
+    payload["concentration"] = concentration_metrics(payload)
+    return payload

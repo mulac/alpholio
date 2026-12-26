@@ -70,7 +70,8 @@ class McpHttpTests(unittest.TestCase):
             tools = {item["name"] for item in json.loads(raw)["result"]["tools"]}
             self.assertEqual(tools, {"portfolio_overview", "list_cashflows",
                                      "run_backtest", "provider_status",
-                                     "compare_strategies", "planning_summary"})
+                                     "compare_strategies", "planning_summary",
+                                     "project_wealth"})
 
             status, raw, headers = self.post(path, {
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
