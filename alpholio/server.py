@@ -44,6 +44,7 @@ from alpholio.connections import (
 )
 from alpholio.csv_import import MAX_CSV_BYTES, ImportError, import_csv, preview_csv
 from alpholio.export import backtest_json, cashflows_csv
+from alpholio.gilts import default_gilt_cache_path, gilt_comparison
 from alpholio.runtime_cache import (
     CACHE,
     invalidate_runtime,
@@ -577,6 +578,9 @@ def handler_for(status):
                         else:
                             self._send(200, _json(payload), "application/json")
                         return
+                    if path == "/api/planning/gilts":
+                        self._gilts(query)
+                        return
                     if path == "/api/projection":
                         payload = self._projection_payload(db, sample, query)
                         self._send(200, _json(payload), "application/json")
@@ -840,6 +844,24 @@ def handler_for(status):
                 self._yearly(db, sample, query, body)
             finally:
                 db.close()
+
+        def _gilts(self, query):
+            principal = (query.get("principal") or [None])[0]
+            tax_band = (query.get("tax_band") or [None])[0]
+            savings_rate = (query.get("savings_rate_pct") or [None])[0]
+            psa_used = (query.get("psa_used") or [None])[0]
+            live_raw = (query.get("live") or [None])[0]
+            live = True if live_raw is None else str(live_raw).lower() in {"1", "true", "yes", "on"}
+            payload = gilt_comparison(
+                principal=principal,
+                tax_band=tax_band,
+                savings_rate_pct=savings_rate,
+                psa_used=psa_used,
+                macro=_macro(status.settings),
+                gilt_cache_path=default_gilt_cache_path(status.settings.db),
+                live_gilts=live,
+            )
+            self._send(200, _json(payload), "application/json")
 
         def _projection_post(self):
             query = parse_qs(urlsplit(self.path).query)
