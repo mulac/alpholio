@@ -12,7 +12,6 @@ from alpholio.backtest.metrics import (
     parse_cpi,
     cpih_real_xirr,
     real_xirr,
-    twr,
     xirr,
 )
 from alpholio.macro import (
@@ -164,15 +163,13 @@ def extract_flows(rows, *, include_bank_spending=False):
     """Turn classified ledger rows into dated GBP cash-flow buckets."""
     flows = []
     for row in rows:
-        if row.get("excluded"):
+        if row.get("excluded") or row["flow_type"] not in FUNDING_TYPES:
             continue
         if row["amount_base"] is None:
             raise ValueError("Cash flow is missing a GBP conversion rate")
         amount = Decimal(row["amount_base"])
         kind = row["flow_type"]
         if kind == "spending" and not include_bank_spending:
-            continue
-        if kind in {"buy", "sell", "fx", "corporate_action", "other"}:
             continue
         flows.append(dict(day=_day(row["occurred_at"]), flow_type=kind, amount=amount,
                           provider=row["provider"], label=row["label"]))
@@ -264,7 +261,6 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
     if not days:
         raise PriceError("No common closing prices in range")
     last_price_day = days[-1]
-    total_return = all(prices[symbol]["kind"] in {"total_return", "cash"} for symbol in symbols)
     by_day = {}
     for item in eligible:
         by_day.setdefault(item["day"], []).append(item)
@@ -273,59 +269,40 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
     cash = ZERO
     contributed = ZERO
     navs = []
-    twr_pairs = []
+    level = Decimal(1)
     investor = []
     peak_index = []
     last_month = None
-    applied_funding = ZERO
 
     with localcontext() as ctx:
         ctx.prec = 48
-        prev_nav = None
+        prev_nav = ZERO
         prev_day = None
         for day in days:
-            marked_before = _mark(holdings, cash, prices, day) if prev_nav is not None else None
+            marked_before = _mark(holdings, cash, prices, day)
             # Apply every flow in (prev_price_date, price_date], including weekends,
             # holidays, and gaps between sparse quotes. Pre-start flows land on d_0.
             day_flows = _flows_through(by_day, prev_day, day)
-            external = ZERO
-            income = ZERO
-            costs = ZERO
+            deposits = withdrawals = ZERO
             for item in day_flows:
-                kind, amount = item["flow_type"], item["amount"]
                 delta = funding_delta(item)
-                if delta:
-                    applied_funding += delta
-                if kind == "deposit" or (kind == "transfer" and amount > 0):
-                    cash += abs(amount)
-                    external += abs(amount)
-                    contributed += abs(amount)
-                    investor.append((item["day"], -abs(amount)))
-                elif kind == "withdrawal" or kind == "spending" or (kind == "transfer" and amount < 0):
-                    need = abs(amount)
-                    cash -= need
-                    external -= need
-                    contributed -= need
-                    investor.append((item["day"], need))
-                elif kind in {"dividend", "interest"}:
-                    income += amount
-                    # Total-return prices already include reinvested income.
-                    if strategy.reinvest_income and not total_return:
-                        cash += amount
-                elif kind == "fee":
-                    costs += abs(amount)
-                    cash -= abs(amount)
+                if not delta:
+                    continue
+                cash += delta
+                contributed += delta
+                deposits += max(delta, ZERO)
+                withdrawals += max(-delta, ZERO)
+                investor.append((item["day"], -delta))
             prev_day = day
             if cash < 0:
                 # Raise cash by selling pro-rata before rebalancing.
                 nav = _mark(holdings, ZERO, prices, day)
                 if nav <= 0:
                     raise ValueError("Strategy cannot fund the required withdrawal")
-                need = -cash
+                need = -cash / (1 - Decimal(strategy.cost_bps) / 10000)
                 for symbol in holdings:
                     price = _price(prices, symbol, day)
-                    value = holdings[symbol] * price
-                    sell = min(holdings[symbol], (need * (value / nav) / price) if nav else ZERO)
+                    sell = holdings[symbol] * min(need / nav, Decimal(1))
                     holdings[symbol] -= sell
                     cash += sell * price * (1 - Decimal(strategy.cost_bps) / 10000)
                 if cash < Decimal("-1e-8"):
@@ -350,14 +327,14 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
             if abs(cash) < Decimal("1e-10"):
                 cash = ZERO
             nav = _mark(holdings, cash, prices, day)
-            if prev_nav is not None and prev_nav > 0 and marked_before is not None:
-                twr_pairs.append((prev_nav, marked_before))
+            # Earn the market return on opening units, then charge execution
+            # costs on capital available at the close. Never replay an old return.
+            if prev_nav > 0:
+                level *= marked_before / prev_nav
+            capital = marked_before + deposits
+            if capital > 0:
+                level *= (nav + withdrawals) / capital
             prev_nav = nav
-            level = Decimal(1)
-            if twr_pairs:
-                start, finish = twr_pairs[-1]
-                prior = Decimal(navs[-1]["index"]) if navs else Decimal(1)
-                level = prior * (finish / start) if start > 0 else prior
             navs.append(dict(date=day.isoformat(), nav=number(nav), cash=number(cash),
                              contributions=number(contributed), index=number(level),
                              holdings={symbol: number(units) for symbol, units in holdings.items()}))
@@ -379,13 +356,13 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
                 f"{last_price_day.isoformat()} were not applied "
                 f"({number(unapplied_gbp)} GBP)."
             )
-        if applied_funding + unapplied_gbp != total_eligible:
+        if contributed + unapplied_gbp != total_eligible:
             raise ValueError("Cash-flow accounting invariant failed")
         metrics = dict(
             terminal_value=number(terminal),
             net_contributions=number(contributed),
             xirr=None if (rate := xirr(investor)) is None else number(rate),
-            twr=None if (growth := twr(twr_pairs)) is None else number(growth),
+            twr=number(level - 1),
             max_drawdown=number(max_drawdown(index or [Decimal(1)])),
             nav_drawdown=number(max_drawdown(peak_index or [ZERO])),
             unapplied_after_price_end_gbp=number(unapplied_gbp),
@@ -536,11 +513,11 @@ def apply_real_terms(series, metrics, investor, cpi, *, snapshot=None, as_of=Non
                     inflate_to(metrics["terminal_value"], terminal_day, as_of_day, snapshot)
                 )
             contributed = ZERO
-            for day, amount in investor or []:
+            for day, amount in (investor or [])[:-1]:
                 amount = Decimal(str(amount))
                 if amount < 0:
                     contributed += inflate_to(-amount, day, as_of_day, snapshot)
-                elif day != terminal_day:
+                else:
                     contributed -= inflate_to(amount, day, as_of_day, snapshot)
             if not investor and metrics.get("net_contributions") is not None:
                 contributed = Decimal(str(metrics["net_contributions"]))
@@ -592,10 +569,10 @@ def apply_real_terms(series, metrics, investor, cpi, *, snapshot=None, as_of=Non
             )
     if use_cpih:
         contributed = ZERO
-        for day, amount in investor or []:
+        for day, amount in (investor or [])[:-1]:
             if amount < 0:
                 contributed += inflate_to(-amount, day, as_of_day, snapshot)
-            elif day != terminal_day:
+            else:
                 contributed -= inflate_to(amount, day, as_of_day, snapshot)
         if metrics.get("net_contributions") is not None and not investor:
             contributed = inflate_to(metrics["net_contributions"], origin, as_of_day, snapshot)
