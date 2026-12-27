@@ -700,5 +700,37 @@ class ReportTests(unittest.TestCase):
         self.assertIsInstance(Finding("info", "x", "y").to_dict(), dict)
 
 
+class LedgerAdapterTests(unittest.TestCase):
+    def test_sale_is_a_positive_magnitude_with_signed_net_cash(self):
+        from alpholio.reconcile import events_from_ledger
+        from alpholio.database import connect
+        from alpholio.core.models import Batch, Event
+        from alpholio.ledger import cash_flows
+        from alpholio.portfolio.management import sync
+        from types import SimpleNamespace
+
+        db = connect(":memory:")
+        self.addCleanup(db.close)
+        events = tuple(
+            Event(external_id=str(i), kind=kind, occurred_at=f"2026-01-0{i}T10:00Z",
+                  currency="GBP", amount=amount, quantity=qty, instrument="A" if qty else None)
+            for i, (kind, amount, qty) in enumerate([
+                ("deposit", 100, None), ("buy", -100, 10), ("sell", 65, -5),
+                ("cash:Broker Interest Paid", -2, None),
+            ], 1)
+        )
+        batch = Batch(account="a", raw={"test":"{}"}, events=events)
+        sync(db, SimpleNamespace(provider="ibkr", label="invest", sync=lambda _: batch))
+        adapted = events_from_ledger(cash_flows(db))
+        self.assertEqual(replay_cash(adapted), {("ibkr:invest", "GBP"): D(63)})
+        self.assertEqual(replay_positions(adapted)[0], {("ibkr:invest", "A"): D(5)})
+        self.assertNotIn("negative_trade_quantity", codes(check_ledger_hygiene(adapted)))
+
+    def test_one_sided_fx_is_not_reconcilable(self):
+        from alpholio.reconcile import events_from_ledger
+        with self.assertRaisesRegex(ReconcileInputError, "both currency"):
+            events_from_ledger([dict(status="posted",flow_type="fx")])
+
+
 if __name__ == "__main__":
     unittest.main()

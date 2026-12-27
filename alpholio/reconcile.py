@@ -39,9 +39,13 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast
-from zoneinfo import ZoneInfo
-
-LONDON = ZoneInfo("Europe/London")
+from alpholio.uk_tax import (
+    ISA_ALLOWANCE as ISA_ALLOWANCE_GBP,
+    LONDON,
+    tax_year_label as tax_year_label,
+    tax_year_start,
+    year_label as _year_label,
+)
 
 ZERO = Decimal(0)
 DEFAULT_POSITION_TOLERANCE = Decimal("0.000001")
@@ -50,7 +54,6 @@ DEFAULT_DUPLICATE_WINDOW = timedelta(minutes=5)
 DEFAULT_STALE_DAYS = 7
 DEFAULT_BASE_CURRENCY = "GBP"
 
-ISA_ALLOWANCE_GBP = Decimal("20000")
 LISA_LIMIT_GBP = Decimal("4000")
 ISA_LOW_REMAINING_GBP = Decimal("500")
 
@@ -298,6 +301,7 @@ class LedgerEvent:
     is_isa_transfer: bool = False
     recurring: bool = False
     sequence: int = 0
+    booked_cash: Decimal | None = None
 
     @property
     def day(self) -> date:
@@ -354,6 +358,44 @@ def normalise_event(value: object, sequence: int = 0) -> LedgerEvent:
         recurring=_bool(_pick(r, "recurring", "is_recurring"), "recurring"),
         sequence=sequence,
     )
+
+
+def events_from_ledger(rows: Iterable[Mapping]) -> tuple[LedgerEvent, ...]:
+    """Adapt posted cash_flows rows for native cash and share reconciliation.
+
+    Portfolio exclusions do not erase actual movements from account history.
+    An FX trade needs both currency legs, which the ledger cannot yet supply.
+    """
+    events = []
+    for row in rows:
+        if row["status"] != "posted":
+            continue
+        kind = row["flow_type"]
+        if kind == "fx":
+            raise ReconcileInputError("FX reconciliation requires both currency legs")
+        amount = _decimal(row["amount"], "amount")
+        units = _optional_decimal(row.get("quantity"), "quantity")
+        if kind in TRADE_TYPES and units:
+            if (units > 0) != (kind == "buy"):
+                raise ReconcileInputError("Trade side disagrees with signed ledger quantity")
+            units = abs(units)
+        elif kind == "transfer":
+            if units:
+                # A short position can move between brokers. The signed delta
+                # is authoritative even for an incoming transfer.
+                kind = "transfer_in" if units > 0 else "transfer_out"
+                units = abs(units)
+            else:
+                kind = "adjustment"
+        events.append(LedgerEvent(
+            event_id=str(row["id"]), account_id=f"{row['provider']}:{row['label']}",
+            event_type=kind, occurred_at=_moment(row["occurred_at"], "occurred_at"),
+            symbol=row.get("instrument"), quantity=units, amount=abs(amount),
+            booked_cash=amount, currency=row["currency"], sequence=len(events),
+            fx_rate=(_optional_decimal(row.get("fx_to_base"), "fx_to_base")
+                     if row.get("fx_target") == "GBP" else None),
+        ))
+    return tuple(events)
 
 
 def normalise_events(events: Iterable[object]) -> list[LedgerEvent]:
@@ -824,6 +866,8 @@ def _trade_value(event: LedgerEvent) -> Decimal | None:
 def cash_effects(event: LedgerEvent) -> list[tuple[str, Decimal]]:
     """Signed cash movements (currency, delta) produced by an event."""
     kind = event.event_type
+    if event.booked_cash is not None and event.currency:
+        return [(event.currency, event.booked_cash)]
     if kind not in CASH_TYPES:
         return []
     currency = event.currency
@@ -1253,22 +1297,6 @@ def check_ledger_hygiene(
 # ---------------------------------------------------------------------------
 # 4. UK ISA subscription allowance auditor
 # ---------------------------------------------------------------------------
-
-
-def tax_year_start(day: date) -> int:
-    """Calendar year in which the UK tax year containing day starts."""
-    if (day.month, day.day) >= (4, 6):
-        return day.year
-    return day.year - 1
-
-
-def tax_year_label(day: date) -> str:
-    start = tax_year_start(day)
-    return f"{start}/{str(start + 1)[-2:]}"
-
-
-def _year_label(start: int) -> str:
-    return f"{start}/{str(start + 1)[-2:]}"
 
 
 @dataclass(frozen=True)
