@@ -5,8 +5,9 @@ dividend tax rise announced for 2026/27. Figures are for Self Assessment
 illustrations, not personal tax advice.
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 ISA_ALLOWANCE = Decimal("20000")
 CGT_ANNUAL_EXEMPT = Decimal("3000")
@@ -103,6 +104,75 @@ SCHEDULES = {
 }
 
 
+# Annual exempt amount for individuals, keyed by the calendar year in which
+# the tax year starts (6 April).
+ANNUAL_EXEMPT_AMOUNTS: dict[int, Decimal] = {
+    2020: Decimal("12300"),
+    2021: Decimal("12300"),
+    2022: Decimal("12300"),
+    2023: Decimal("6000"),
+}
+
+
+# Dividend allowance, keyed by tax-year start.
+DIVIDEND_ALLOWANCES: dict[int, Decimal] = {
+    2016: Decimal("5000"),
+    2017: Decimal("5000"),
+    2018: Decimal("2000"),
+    2019: Decimal("2000"),
+    2020: Decimal("2000"),
+    2021: Decimal("2000"),
+    2022: Decimal("2000"),
+    2023: Decimal("1000"),
+}
+
+
+PERSONAL_SAVINGS_ALLOWANCE: dict[str, Decimal] = {
+    "basic": Decimal("1000"),
+    "higher": Decimal("500"),
+    "additional": Decimal("0"),
+}
+
+
+LONDON = ZoneInfo("Europe/London")
+
+
+def uk_date(value: date | datetime | str) -> date:
+    """Preserve civil dates. Interpret naive clock times as UK local time."""
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.strip())
+    if isinstance(value, datetime):
+        return value.astimezone(LONDON).date() if value.tzinfo else value.date()
+    if isinstance(value, date):
+        return value
+    raise ValueError(f"Expected a date or an ISO timestamp, got {value!r}")
+
+
+def tax_year_start(value: date | datetime | str) -> int:
+    day = uk_date(value)
+    return day.year if (day.month, day.day) >= (4, 6) else day.year - 1
+
+
+def year_label(start: int) -> str:
+    return f"{start}/{(start + 1) % 100:02d}"
+
+
+def tax_year_label(value: date | datetime | str) -> str:
+    return year_label(tax_year_start(value))
+
+
+def annual_exempt_amount(start: int) -> Decimal:
+    if start < 2024:
+        return ANNUAL_EXEMPT_AMOUNTS[start]
+    return schedule_for(year_label(start))["cgt_annual_exempt"]
+
+
+def dividend_allowance(start: int) -> Decimal:
+    if start < 2024:
+        return DIVIDEND_ALLOWANCES[start]
+    return schedule_for(year_label(start))["dividend_allowance"]
+
+
 def parse_tax_band(value, default=DEFAULT_TAX_BAND):
     if value in (None, ""):
         band = default
@@ -126,7 +196,7 @@ def cgt_rate(tax_band=DEFAULT_TAX_BAND, *, tax_year=DEFAULT_TAX_YEAR, on=None):
     band = parse_tax_band(tax_band)
     schedule = schedule_for(tax_year)
     if tax_year == "2024/25" and on is not None:
-        day = on if isinstance(on, date) else date.fromisoformat(str(on))
+        day = uk_date(on)
         period = schedule["cgt_rate_periods"][0 if day < CGT_CHANGE_2024 else 1]
         return period[band]
     return schedule["cgt_rates"][band]

@@ -64,6 +64,10 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 
+from alpholio import uk_tax
+from alpholio.uk_tax import PERSONAL_SAVINGS_ALLOWANCE
+from alpholio.uk_tax import year_label as _label
+
 TaxBand = Literal["basic", "higher", "additional"]
 Wrapper = Literal["gia", "isa", "sipp", "lisa", "jisa"]
 
@@ -73,42 +77,12 @@ WRAPPERS: tuple[Wrapper, ...] = ("gia", "isa", "sipp", "lisa", "jisa")
 # and CGT for an individual.
 SHELTERED_WRAPPERS: frozenset[str] = frozenset({"isa", "sipp", "lisa", "jisa"})
 
-ISA_SUBSCRIPTION_LIMIT = Decimal("20000")
+ISA_SUBSCRIPTION_LIMIT = uk_tax.ISA_ALLOWANCE
 SA108_PROCEEDS_THRESHOLD = Decimal("50000")
 
 _ZERO = Decimal(0)
 _TAX_YEAR_RE = re.compile(r"^(\d{4})/(\d{2}|\d{4})$")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-# Annual exempt amount for individuals, keyed by the calendar year in which
-# the tax year starts (6 April).
-_AEA_BY_START: dict[int, Decimal] = {
-    2020: Decimal("12300"),
-    2021: Decimal("12300"),
-    2022: Decimal("12300"),
-    2023: Decimal("6000"),
-}
-_AEA_FROM_2024 = Decimal("3000")
-
-# Dividend allowance, keyed by tax-year start.
-_DIVIDEND_ALLOWANCE_BY_START: dict[int, Decimal] = {
-    2016: Decimal("5000"),
-    2017: Decimal("5000"),
-    2018: Decimal("2000"),
-    2019: Decimal("2000"),
-    2020: Decimal("2000"),
-    2021: Decimal("2000"),
-    2022: Decimal("2000"),
-    2023: Decimal("1000"),
-}
-_DIVIDEND_ALLOWANCE_FROM_2024 = Decimal("500")
-
-PERSONAL_SAVINGS_ALLOWANCE: dict[str, Decimal] = {
-    "basic": Decimal("1000"),
-    "higher": Decimal("500"),
-    "additional": Decimal("0"),
-}
-
 
 class TaxPackInputError(ValueError):
     """Raised when tax pack inputs cannot be interpreted safely."""
@@ -143,16 +117,10 @@ def _decimal(value: object, name: str) -> Decimal:
 
 
 def _date(value: object, name: str) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value.strip())
-        except ValueError as exc:
-            raise TaxPackInputError(f"{name} is not an ISO date: {value!r}") from exc
-    raise TaxPackInputError(f"{name} must be a date or ISO date string")
+    try:
+        return uk_tax.uk_date(value)
+    except ValueError as exc:
+        raise TaxPackInputError(f"{name} is not an ISO date: {value!r}") from exc
 
 
 def _text(value: object, name: str, *, allow_empty: bool = False) -> str:
@@ -224,14 +192,6 @@ class _Serializable:
 # ---------------------------------------------------------------------------
 
 
-def _tax_year_start(day: date) -> int:
-    return day.year if (day.month, day.day) >= (4, 6) else day.year - 1
-
-
-def _label(start: int) -> str:
-    return f"{start}/{(start + 1) % 100:02d}"
-
-
 def uk_tax_year_for_date(day: date | datetime | str) -> str:
     """UK tax-year label (`YYYY/YY`) for a date.
 
@@ -240,7 +200,7 @@ def uk_tax_year_for_date(day: date | datetime | str) -> str:
     >>> uk_tax_year_for_date("2026-04-06")
     '2026/27'
     """
-    return _label(_tax_year_start(_date(day, "day")))
+    return uk_tax.tax_year_label(_date(day, "day"))
 
 
 def parse_uk_tax_year(tax_year: str) -> int:
@@ -267,21 +227,18 @@ def uk_tax_year_bounds(tax_year: str) -> tuple[date, date]:
 def annual_exempt_amount(tax_year: str) -> Decimal:
     """CGT annual exempt amount for individuals in a tax year (2020/21 on)."""
     start = parse_uk_tax_year(tax_year)
-    if start >= 2024:
-        return _AEA_FROM_2024
-    if start in _AEA_BY_START:
-        return _AEA_BY_START[start]
-    raise TaxPackInputError(f"No annual exempt amount recorded for tax year {tax_year}")
+    try:
+        return uk_tax.annual_exempt_amount(start)
+    except (KeyError, ValueError) as exc:
+        raise TaxPackInputError(f"No annual exempt amount recorded for tax year {tax_year}") from exc
 
 
 def dividend_allowance(tax_year: str) -> Decimal:
-    """Dividend allowance for a tax year (2016/17 onwards)."""
     start = parse_uk_tax_year(tax_year)
-    if start >= 2024:
-        return _DIVIDEND_ALLOWANCE_FROM_2024
-    if start in _DIVIDEND_ALLOWANCE_BY_START:
-        return _DIVIDEND_ALLOWANCE_BY_START[start]
-    raise TaxPackInputError(f"No dividend allowance recorded for tax year {tax_year}")
+    try:
+        return uk_tax.dividend_allowance(start)
+    except (KeyError, ValueError) as exc:
+        raise TaxPackInputError(f"No dividend allowance recorded for tax year {tax_year}") from exc
 
 
 # ---------------------------------------------------------------------------

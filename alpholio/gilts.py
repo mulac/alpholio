@@ -24,6 +24,7 @@ from pathlib import Path
 from alpholio.database import number
 from alpholio.macro import USER_AGENT, load_macro, offline
 from alpholio.uk_tax import DEFAULT_TAX_BAND, parse_tax_band
+from alpholio.uk_tax import PERSONAL_SAVINGS_ALLOWANCE as PSA_GBP
 
 BOE_GILT_SERIES = ("IUDSNZC", "IUDMNZC", "IUDSRZC", "IUDMRZC", "IUDMIZC")
 BOE_GILT_CSV = (
@@ -52,12 +53,6 @@ SAVINGS_TAX_RATE = {
     "higher": Decimal("0.40"),
     "additional": Decimal("0.45"),
 }
-PSA_GBP = {
-    "basic": Decimal("1000"),
-    "higher": Decimal("500"),
-    "additional": Decimal("0"),
-}
-
 DEFAULT_PRINCIPAL = Decimal("50000")
 CACHE_TTL_HOURS = 12
 

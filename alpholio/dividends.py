@@ -48,6 +48,10 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 
+from alpholio import uk_tax
+from alpholio.uk_tax import tax_year_label
+from alpholio.uk_tax import tax_year_start as tax_year_start
+
 Wrapper = Literal["gia", "isa", "sipp", "lisa", "jisa"]
 TaxBand = Literal["basic", "higher", "additional"]
 WarningCode = Literal[
@@ -113,16 +117,10 @@ def _decimal(value: object, name: str) -> Decimal:
 
 
 def _date(value: object, name: str) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value.strip()[:10])
-        except ValueError as exc:
-            raise DividendInputError(f"{name} is not an ISO date: {value!r}") from exc
-    raise DividendInputError(f"{name} must be a date")
+    try:
+        return uk_tax.uk_date(value)
+    except ValueError as exc:
+        raise DividendInputError(f"{name} is not an ISO date: {value!r}") from exc
 
 
 def _text(value: object, name: str) -> str:
@@ -179,19 +177,6 @@ def _pct(rate: Decimal) -> str:
 # ---------------------------------------------------------------------------
 
 
-def tax_year_start(day: date) -> int:
-    """Calendar year in which the UK tax year containing day starts."""
-    if (day.month, day.day) >= (4, 6):
-        return day.year
-    return day.year - 1
-
-
-def tax_year_label(day: date) -> str:
-    """UK tax-year label for day, e.g. '2025/26'."""
-    start = tax_year_start(day)
-    return f"{start}/{(start + 1) % 100:02d}"
-
-
 def parse_tax_year(label: str) -> int:
     """Return the starting calendar year of a label such as '2025/26'."""
     text = _text(label, "tax_year")
@@ -220,25 +205,15 @@ def tax_year_bounds(label: str) -> tuple[date, date]:
 
 
 def default_dividend_allowance(start_year: int) -> Decimal:
-    """Dividend allowance: 5,000 (2016/17-2017/18), 2,000 (to 2022/23),
-    1,000 (2023/24), 500 (2024/25 onwards), in pounds."""
-    if start_year >= 2024:
-        return Decimal(500)
-    if start_year == 2023:
-        return Decimal(1000)
-    if start_year >= 2018:
-        return Decimal(2000)
-    return Decimal(5000)
+    try:
+        return uk_tax.dividend_allowance(start_year)
+    except (KeyError, ValueError) as exc:
+        raise DividendInputError(f"No dividend allowance for {start_year}") from exc
 
 
 def default_dividend_rates(start_year: int) -> dict[TaxBand, Decimal]:
-    """Dividend tax rates by band for the tax year starting start_year."""
-    if start_year >= 2026:
-        return {
-            "basic": Decimal("0.1075"),
-            "higher": Decimal("0.3575"),
-            "additional": Decimal("0.3935"),
-        }
+    if start_year >= 2024:
+        return dict(uk_tax.schedule_for(uk_tax.year_label(start_year))["dividend_rates"])
     if start_year >= 2022:
         return {
             "basic": Decimal("0.0875"),
