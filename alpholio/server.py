@@ -26,7 +26,8 @@ from alpholio.backtest.engine import compare_strategies, parse_strategy_list, pa
 from alpholio.backtest.series import parse_series_resolution, present_compare
 from alpholio.backtest.yearly import yearly_analytics
 from alpholio.backtest.metrics import parse_cpi
-from alpholio.backtest.prices import PriceError, price_status, refresh_prices, resolve_prices
+from alpholio.backtest.prices import PriceError, price_status, refresh_prices
+from alpholio.backtest.reporting import price_cache_path, report_prices, requested_as_of
 from alpholio.connection_actions import (
     public_connections,
     save_oauth_meta,
@@ -176,64 +177,12 @@ def _real(query, body=None):
     return parse_bool((query.get("real") or [None])[0], name="real")
 
 
-def _cache_path(settings):
-    if settings.price_cache:
-        return settings.price_cache
-    return settings.db.parent / "price-cache.json"
-
-
 def _macro_cache_path(settings):
     return default_cache_path(settings.db)
 
 
 def _macro(settings):
     return load_macro(cache_path=_macro_cache_path(settings))
-
-
-def _prices(settings, symbols, live=False, db=None, sample=False):
-    if sample:
-        from alpholio.backtest.prices import load_fixture
-        return load_fixture(symbols, macro=_macro(settings)), "fixture"
-    cache = _cache_path(settings)
-    csv_path = settings.price_series
-    owned = False
-    if db is None:
-        db = report_connection(settings.db)
-        owned = True
-    try:
-        cache_file = cache if cache.is_file() else None
-        macro_path = _macro_cache_path(settings)
-        key = (
-            "sample" if sample else str(settings.db),
-            tuple(symbols),
-            bool(live),
-            price_fingerprint(None if sample else db, csv_path=csv_path, cache_path=cache_file),
-            macro_fingerprint(macro_path),
-        )
-        cached = None if live else CACHE.get("prices", key)
-        if cached is not None:
-            return cached
-        series, source = resolve_prices(
-            symbols=symbols, csv_path=csv_path,
-            cache_path=cache_file,
-            live=live, db=db,
-            macro=_macro(settings),
-            macro_cache=macro_path,
-        )
-        payload = (series, source)
-        if not live:
-            CACHE.set("prices", key, payload)
-        return payload
-    finally:
-        if owned:
-            db.close()
-
-
-def _requested_as_of(raw):
-    if raw:
-        return date.fromisoformat(raw)
-    from alpholio.planning import london_today
-    return london_today()
 
 
 def request_origin(handler):
@@ -452,7 +401,7 @@ def handler_for(status):
                                    "application/json")
                         return
                     if path == "/api/prices/status":
-                        cache = _cache_path(status.settings)
+                        cache = price_cache_path(status.settings)
                         payload = price_status(
                             csv_path=status.settings.price_series,
                             cache_path=cache if cache.is_file() else None,
@@ -472,7 +421,7 @@ def handler_for(status):
                         payload["sample"] = sample
                         self._send(200, _json(payload), "application/json")
                         return
-                    if path == "/api/backtest":
+                    if path in {"/api/backtest", "/api/export/backtest.json"}:
                         weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
                         benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
                         rebalance = (query.get("rebalance") or ["on_flow"])[0]
@@ -480,8 +429,8 @@ def handler_for(status):
                         as_of = query.get("as_of", [None])[0]
                         live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
                         symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices, source = _prices(status.settings, symbols, live=live, db=db, sample=sample)
-                        requested = _requested_as_of(as_of)
+                        prices, source = report_prices(status.settings, symbols, live=live, db=db, sample=sample)
+                        requested = requested_as_of(as_of)
                         provider = (query.get("provider") or [None])[0]
                         account = (query.get("account") or [None])[0]
                         result = run(db, prices, weights=weights, benchmark=benchmark,
@@ -495,7 +444,12 @@ def handler_for(status):
                         payload["price_source"] = source
                         payload["provider"] = provider
                         payload["account"] = account
-                        self._send(200, _json(payload), "application/json")
+                        if path == "/api/export/backtest.json":
+                            self._send(200, backtest_json(payload), "application/json", extra={
+                                "Content-Disposition": 'attachment; filename="alpholio-backtest.json"',
+                            })
+                        else:
+                            self._send(200, _json(payload), "application/json")
                         return
                     if path == "/api/presets":
                         if sample:
@@ -532,33 +486,6 @@ def handler_for(status):
                             "Content-Disposition": 'attachment; filename="alpholio-tax-summary.json"',
                         } if download else None
                         self._send(200, _json(payload), "application/json", extra=extra)
-                        return
-                    if path == "/api/export/backtest.json":
-                        weights = parse_weights((query.get("weights") or ["VWRL:1"])[0])
-                        benchmark = (query.get("benchmark") or ["VWRL"])[0].upper()
-                        rebalance = (query.get("rebalance") or ["on_flow"])[0]
-                        cost_bps = int((query.get("cost_bps") or ["0"])[0])
-                        as_of = query.get("as_of", [None])[0]
-                        live = (query.get("live") or ["0"])[0] in {"1", "true", "yes"}
-                        symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-                        prices, source = _prices(status.settings, symbols, live=live, db=db, sample=sample)
-                        requested = _requested_as_of(as_of)
-                        provider = (query.get("provider") or [None])[0]
-                        account = (query.get("account") or [None])[0]
-                        result = run(db, prices, weights=weights, benchmark=benchmark,
-                                     rebalance=rebalance, cost_bps=cost_bps,
-                                     as_of=requested,
-                                     real=_real(query), cpi=_cpi(query),
-                                     price_source=source, provider=provider, account=account,
-                                     macro=_macro(status.settings))
-                        payload = result.as_dict()
-                        payload["sample"] = sample
-                        payload["price_source"] = source
-                        payload["provider"] = provider
-                        payload["account"] = account
-                        self._send(200, backtest_json(payload), "application/json", extra={
-                            "Content-Disposition": 'attachment; filename="alpholio-backtest.json"',
-                        })
                         return
                     if path == "/api/backtest/compare":
                         self._compare(db, sample, query)
@@ -710,7 +637,7 @@ def handler_for(status):
             symbols = ["CASH"]
             for spec in specs:
                 symbols.extend(spec["weights"])
-            requested = _requested_as_of(as_of)
+            requested = requested_as_of(as_of)
             provider = body.get("provider") or (query.get("provider") or [None])[0]
             account = body.get("account") or (query.get("account") or [None])[0]
             real = _real(query, body)
@@ -719,7 +646,7 @@ def handler_for(status):
             if raw_resolution is None:
                 raw_resolution = (query.get("series_resolution") or ["auto"])[0]
             resolution = parse_series_resolution(raw_resolution)
-            cache_file = _cache_path(status.settings)
+            cache_file = price_cache_path(status.settings)
             cache_file = cache_file if cache_file.is_file() else None
             key = (
                 "sample" if sample else str(status.settings.db),
@@ -737,7 +664,7 @@ def handler_for(status):
                 payload["cached"] = True
                 self._send(200, _json(payload), "application/json")
                 return
-            prices, source = _prices(
+            prices, source = report_prices(
                 status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db, sample=sample)
             payload = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
@@ -821,9 +748,9 @@ def handler_for(status):
             symbols = ["CASH"]
             for spec in specs:
                 symbols.extend(spec["weights"])
-            prices, source = _prices(
+            prices, source = report_prices(
                 status.settings, tuple(dict.fromkeys(symbols)), live=live, db=db, sample=sample)
-            requested = _requested_as_of(as_of)
+            requested = requested_as_of(as_of)
             provider = body.get("provider") or (query.get("provider") or [None])[0]
             account = body.get("account") or (query.get("account") or [None])[0]
             compared = compare_strategies(
@@ -999,11 +926,7 @@ def handler_for(status):
                            "application/json")
                 return
 
-            def prices_loader(symbols):
-                series, source = _prices(status.settings, symbols, live=False)
-                return series, source
-
-            payload, code = handle_rpc(status.settings, message, prices_loader)
+            payload, code = handle_rpc(status.settings, message)
             if payload is None:
                 self.send_response(code)
                 self.send_header("Cache-Control", "no-store")
@@ -1153,7 +1076,7 @@ def handler_for(status):
             if is_sample(query) or payload.get("sample"):
                 # Sample preview can still refresh the host cache; it does not write the ledger.
                 pass
-            cache = _cache_path(status.settings)
+            cache = price_cache_path(status.settings)
             prepare_storage(status.settings)
             db = connect(status.settings.db)
             try:
