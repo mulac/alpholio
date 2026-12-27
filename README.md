@@ -219,7 +219,16 @@ transfer, spending, fx, corporate_action or other. GBP is the base currency.
 Native amounts stay in source currency. A foreign amount needs a known
 `fx_to_base` with `fx_target=GBP`. A rate to another account currency cannot
 establish a pound value. Revalidate older unverified rates with the original
-statement. The ledger CSV includes the reported rate and target. Inspect `provider_status` for last success and last
+statement. The ledger CSV includes the reported rate and target.
+
+Use `isa`, `stocks_and_shares_isa` or `cash_isa` for ordinary ISA accounts.
+The tax summary treats broker labels `invest`, `gia`, `taxable`, `broker` and
+`default` as taxable. Other broker aliases require classification before
+relying on tax totals. SIPP, LISA and JISA are outside this simple summary.
+The CGT adapter accepts an explicit `wrappers` mapping keyed by provider and
+label. Never change a stored account label just to change a tax assumption.
+
+Inspect `provider_status` for last success and last
 error class. The dashboard shows the same health without source payloads.
 
 Replay broker cash flows against an allocation:
