@@ -222,7 +222,7 @@ def trade_lots_from_records(
     cash ``amount`` of a trade as the signed wallet movement, which is net of
     dealing costs, so by default it is taken as the net consideration and no
     separate fee is added. Pass ``amounts_are_net=False`` when ``amount`` is
-    gross and ``fees`` holds the incidental costs. ``fx_to_base`` is treated
+    gross and ``fees`` holds the incidental costs. ``fx_to_base`` with an explicit GBP target is treated
     as GBP per unit of the record currency. Split records need an explicit
     ratio and should be supplied as ``TradeLot`` objects.
     """
@@ -254,7 +254,9 @@ def trade_lots_from_records(
         fees_raw = _get(record, "fees")
         fees = _ZERO if amounts_are_net or fees_raw in (None, "") else abs(_decimal(fees_raw, "fees"))
         currency = str(_get(record, "currency", "GBP") or "GBP").upper()
-        fx_raw = _get(record, "fx_to_gbp", _get(record, "fx_to_base"))
+        fx_raw = _get(record, "fx_to_gbp")
+        if fx_raw is None and _get(record, "fx_target") == "GBP":
+            fx_raw = _get(record, "fx_to_base")
         fx = None if fx_raw in (None, "") else _decimal(fx_raw, "fx_to_gbp")
         if currency == "GBP":
             fx = None

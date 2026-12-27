@@ -356,7 +356,7 @@ def event(row, base, zone):
         external_id=row.tag + ":" + identity, kind=kind,
         occurred_at=timestamp(when(row), zone),
         amount=amount,
-        currency=row.attrib["currency"], fx_to_base=rate(row, base),
+        currency=row.attrib["currency"], fx_to_base=rate(row, base), fx_target=base,
         instrument=(instrument(row) if trade or action or qty
                     or row.get("conid") not in (None, "", "0") else None),
         quantity=qty, description=row.get("symbol") or row.get("description"),
