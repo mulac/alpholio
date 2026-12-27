@@ -4,11 +4,12 @@ from decimal import Decimal
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
-from alpholio.core.models import Batch, Event
+from alpholio.core.models import Batch, Event, Snapshot
 from alpholio.database import connect
 from alpholio.planning import (
     contribution_pace,
     isa_allowance,
+    planning_snapshot,
     project_wealth,
     uk_tax_year,
 )
@@ -41,6 +42,30 @@ class IsaAllowanceTests(unittest.TestCase):
         mock = Mock(provider="trading212", label="isa")
         mock.sync.return_value = Batch(account="isa-1", raw={"data": "{}"}, events=events)
         sync(self.db, mock)
+
+    def test_future_deposit_and_snapshot_cannot_change_plan(self):
+        broker = Mock(provider="trading212", label="isa")
+
+        def post(stamp, amount):
+            broker.sync.return_value = Batch(
+                account="isa-1", raw={"data": "{}"},
+                events=(Event(external_id=stamp, kind="deposit", occurred_at=stamp,
+                              amount=amount, currency="GBP"),),
+                snapshot=Snapshot(observed_at=stamp, currency="GBP", total=amount,
+                                  cash=amount, investments=0),
+            )
+            sync(self.db, broker)
+
+        cutoff = date(2026, 6, 2)
+        post("2026-06-02T22:59:00Z", 120)
+        before = planning_snapshot(self.db, as_of=cutoff)
+        self.assertEqual(before["portfolio"]["value"], "120")
+        self.assertEqual(before["pace"]["avg_12m"], "10")
+        post("2026-06-02T23:00:00Z", 1200)
+        self.assertEqual(planning_snapshot(self.db, as_of=cutoff), before)
+        later = planning_snapshot(self.db, as_of=date(2026, 6, 3))
+        self.assertEqual(later["portfolio"]["value"], "1200")
+        self.assertEqual(later["pace"]["deposits_gbp"], "1320")
 
     def test_boundary_inflows_split_across_tax_years(self):
         self.ingest((

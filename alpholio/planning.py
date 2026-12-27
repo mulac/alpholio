@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from alpholio.database import number
-from alpholio.ledger import cash_flows, funding_breakdown, is_isa_account, overview
+from alpholio.ledger import account_snapshots, cash_flows, funding_breakdown, is_isa_account
 from alpholio.projection import projection_summary, single_path
 from alpholio.uk_tax import (
     DEFAULT_TAX_BAND,
@@ -80,10 +80,10 @@ def isa_allowance(db, *, as_of=None):
     )
 
 
-def _broker_funding_by_month(db):
+def _broker_funding_by_month(db, as_of):
     buckets = {}
     counted = []
-    for flow in cash_flows(db):
+    for flow in cash_flows(db, end=as_of):
         if flow["amount_base"] is None or flow.get("excluded"):
             continue
         if flow["provider"] not in BROKERS and flow["provider"] != "manual":
@@ -107,7 +107,7 @@ def _broker_funding_by_month(db):
 
 def contribution_pace(db, *, as_of=None):
     as_of = as_of or london_today()
-    monthly, counted = _broker_funding_by_month(db)
+    monthly, counted = _broker_funding_by_month(db, as_of)
     result = {}
     for window in (3, 6, 12):
         total = ZERO
@@ -124,19 +124,16 @@ def contribution_pace(db, *, as_of=None):
     return result
 
 
-def portfolio_value(db, configured=()):
-    data = overview(db, configured)
+def portfolio_value(db, configured=(), *, as_of=None):
+    accounts = account_snapshots(db, as_of=as_of)
     total = ZERO
     missing = False
-    for account in data["accounts"]:
-        if account.get("total") in (None, ""):
+    for _, _, _, currency, value, _, _ in accounts:
+        if value in (None, "") or currency != "GBP":
             missing = True
             continue
-        if account.get("currency") and account["currency"] != "GBP":
-            missing = True
-            continue
-        total += Decimal(account["total"])
-    return dict(value=number(total), incomplete=missing, accounts=len(data["accounts"]))
+        total += Decimal(value)
+    return dict(value=number(total), incomplete=missing, accounts=len(accounts))
 
 
 def project_wealth(*, start=0, monthly=0, annual_rate=Decimal("0.06"), target=None,
@@ -148,7 +145,7 @@ def project_wealth(*, start=0, monthly=0, annual_rate=Decimal("0.06"), target=No
 def planning_snapshot(db, configured=(), *, as_of=None, sample=False,
                       tax_band=DEFAULT_TAX_BAND):
     as_of = as_of or london_today()
-    wealth = portfolio_value(db, configured)
+    wealth = portfolio_value(db, configured, as_of=as_of)
     pace = contribution_pace(db, as_of=as_of)
     isa = isa_allowance(db, as_of=as_of)
     default_monthly = pace["avg_12m"] if Decimal(pace["avg_12m"]) > 0 else pace["avg_3m"]
