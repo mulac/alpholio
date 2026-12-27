@@ -1,7 +1,9 @@
 """Portfolio and cash-flow metrics using exact decimal arithmetic."""
 
+from collections import defaultdict
 from datetime import date
-from decimal import Decimal, localcontext
+import math
+from decimal import Decimal
 
 from alpholio.inputs import parse_finite_decimal
 
@@ -12,43 +14,36 @@ def _dec(value):
 
 def xirr(flows, *, guess=Decimal("0.1")):
     """Investor-perspective XIRR. Contributions are negative; terminal value is positive."""
-    points = [(day, _dec(amount)) for day, amount in flows if _dec(amount) != 0]
-    if len(points) < 2 or not any(amount < 0 for _, amount in points) or not any(
-            amount > 0 for _, amount in points):
+    amounts = defaultdict(Decimal)
+    for day, amount in flows:
+        amounts[day] += _dec(amount)
+    points = sorted((day, amount) for day, amount in amounts.items() if amount)
+    if len(points) < 2 or not min(amounts.values()) < 0 < max(amounts.values()):
         return None
-    origin = min(day for day, _ in points)
-    prepared = [((day - origin).days / 365.0, float(amount)) for day, amount in points]
+    origin = points[0][0]
+    scale = max(abs(amount) for _, amount in points)
+    prepared = [((day - origin).days / 365, float(amount / scale)) for day, amount in points]
     rate = float(guess)
-    for _ in range(64):
-        value = 0.0
-        slope = 0.0
-        for years, amount in prepared:
-            if years:
-                base = 1.0 + rate
-                value += amount / (base ** years)
-                slope -= years * amount / (base ** (years + 1.0))
-            else:
-                value += amount
-        if slope == 0:
-            break
-        nxt = rate - value / slope
-        if nxt <= -0.999999:
-            nxt = (rate - 0.999999) / 2.0
-        if abs(nxt - rate) < 1e-12:
-            rate = nxt
-            break
-        rate = nxt
-    else:
-        value = 0.0
-        for years, amount in prepared:
-            value += amount / ((1.0 + rate) ** years) if years else amount
-        if abs(value) >= 1e-8:
-            return None
-    if rate <= -0.999999:
+    if not math.isfinite(rate) or rate <= -1:
         return None
-    with localcontext() as ctx:
-        ctx.prec = 48
-        return +Decimal(str(rate))
+    for _ in range(80):
+        try:
+            discounted = [amount * (1 + rate) ** -years for years, amount in prepared]
+            value = math.fsum(discounted)
+            slope = -math.fsum(t * v for (t, _), v in zip(prepared, discounted)) / (1 + rate)
+        except (OverflowError, ValueError):
+            return None
+        if not math.isfinite(value) or not math.isfinite(slope) or not slope:
+            return None
+        if abs(value) < 1e-12:
+            return Decimal(str(rate))
+        nxt = rate - value / slope
+        if nxt == rate or not math.isfinite(nxt):
+            return None
+        rate = nxt if nxt > -1 else (rate - 1) / 2
+        if rate <= -1:
+            return None
+    return None
 
 
 def twr(values):

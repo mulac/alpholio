@@ -774,45 +774,10 @@ def net_external(flows: Iterable[ExternalFlow]) -> Decimal:
 def xirr(
     cash_flows: Sequence[tuple[date, Decimal]], *, guess: float = 0.1
 ) -> float | None:
-    """Annual rate r solving sum(cf_i / (1+r)^(days_i/365)) = 0.
+    from alpholio.backtest.metrics import xirr as annual_return
 
-    Newton with a bisection fallback. None when there is no sign change.
-    """
-    if len(cash_flows) < 2:
-        return None
-    flows = sorted(cash_flows, key=lambda x: x[0])
-    if not (any(a > 0 for _, a in flows) and any(a < 0 for _, a in flows)):
-        return None
-    t0 = flows[0][0]
-    xs = [((d - t0).days / 365.0, float(a)) for d, a in flows]
-
-    def npv(r: float) -> float:
-        return sum(a / (1.0 + r) ** t for t, a in xs)
-
-    r = guess
-    for _ in range(100):
-        f = npv(r)
-        d = sum(-t * a / (1.0 + r) ** (t + 1.0) for t, a in xs)
-        if d == 0:
-            break
-        nxt = r - f / d
-        if nxt <= -0.999999:
-            nxt = (r - 0.999999) / 2
-        if abs(nxt - r) < 1e-12:
-            return float(nxt)
-        r = nxt
-    lo, hi = -0.9999, 10.0
-    flo, fhi = npv(lo), npv(hi)
-    if flo * fhi > 0:
-        return None
-    for _ in range(300):
-        mid = (lo + hi) / 2
-        fm = npv(mid)
-        if flo * fm <= 0:
-            hi, fhi = mid, fm
-        else:
-            lo, flo = mid, fm
-    return (lo + hi) / 2
+    rate = annual_return(cash_flows, guess=guess)
+    return float(rate) if rate is not None else None
 
 
 # --------------------------------------------------------------------------- #
