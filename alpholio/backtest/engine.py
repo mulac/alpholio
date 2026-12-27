@@ -20,7 +20,7 @@ from alpholio.macro import (
     load_macro,
     realised_cpi,
 )
-from alpholio.backtest.prices import PriceError, calendar, close_on_or_after, close_on_or_before
+from alpholio.backtest.prices import PriceError, calendar, close_on_or_before
 from alpholio.database import number, utc
 from alpholio.flows import BASE
 from alpholio.inputs import parse_finite_decimal
@@ -181,7 +181,7 @@ def extract_flows(rows, *, include_bank_spending=False):
 
 
 def _price(series_map, symbol, day):
-    return close_on_or_after(series_map[symbol], day)[1]
+    return series_map[symbol]["closes"][day]
 
 
 def _mark(holdings, cash, series_map, day):
@@ -237,7 +237,7 @@ def _flows_through(by_day, prev_day, day):
     return items
 
 
-def simulate(flows, prices, strategy: Strategy, *, as_of=None):
+def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=None):
     weights = strategy.normalised()
     symbols = tuple(weights)
     missing = [symbol for symbol in symbols if symbol not in prices]
@@ -250,10 +250,19 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
     if not eligible:
         raise ValueError("No funding history")
     start = min(item["day"] for item in eligible)
-    price_end = max(prices[symbols[0]]["closes"])
-    end = min(requested, price_end) if requested is not None else max(
-        max(item["day"] for item in eligible), price_end)
-    days = calendar({symbol: prices[symbol] for symbol in symbols}, start, end)
+    # A standalone deposit stays in cash until all legs can execute together.
+    # Comparisons instead require at least one shared close to rank the books.
+    days = comparison_dates
+    cash_only = False
+    if days is None:
+        selected = {symbol: prices[symbol] for symbol in symbols}
+        days = calendar(selected, start, requested or date.max)
+        if not days:
+            days = sorted({d for item in selected.values() for d in item["closes"]
+                           if start <= d <= (requested or date.max)})
+            cash_only = True
+    if not days:
+        raise PriceError("No common closing prices in range")
     last_price_day = days[-1]
     total_return = all(prices[symbol]["kind"] in {"total_return", "cash"} for symbol in symbols)
     by_day = {}
@@ -291,13 +300,13 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
                     cash += abs(amount)
                     external += abs(amount)
                     contributed += abs(amount)
-                    investor.append((day, -abs(amount)))
+                    investor.append((item["day"], -abs(amount)))
                 elif kind == "withdrawal" or kind == "spending" or (kind == "transfer" and amount < 0):
                     need = abs(amount)
                     cash -= need
                     external -= need
                     contributed -= need
-                    investor.append((day, need))
+                    investor.append((item["day"], need))
                 elif kind in {"dividend", "interest"}:
                     income += amount
                     # Total-return prices already include reinvested income.
@@ -329,7 +338,7 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
                 or strategy.rebalance == "monthly" and month != last_month
                 or strategy.rebalance == "never" and (day_flows or not navs)
             )
-            if should_rebalance:
+            if should_rebalance and not cash_only:
                 if strategy.rebalance == "never" and navs:
                     # Invest new cash only; leave existing holdings untouched.
                     target_cash_weights = weights
@@ -362,6 +371,8 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None):
         unapplied_gbp = sum((funding_delta(item) for item in unapplied), ZERO)
         total_eligible = funding_total(eligible, as_of=requested)
         warnings = []
+        if cash_only:
+            warnings.append("No shared close yet. Funding remains in cash.")
         if unapplied:
             warnings.append(
                 f"{len(unapplied)} funding cash flow(s) dated after the last price "
@@ -741,6 +752,12 @@ def _as_of_fields(requested, effective):
     return requested_text, effective, warnings
 
 
+def _comparison_dates(flows, prices, as_of):
+    if not flows:
+        raise ValueError("No funding history")
+    return calendar(prices, min(item["day"] for item in flows), as_of or date.max)
+
+
 def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost_bps=0,
                        as_of=None, include_bank_spending=False, include_bank_transfers=False,
                        base=BASE, real=False, cpi=None, price_source=None,
@@ -764,11 +781,12 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
     if missing:
         raise PriceError("Missing price series")
     chosen = {symbol: prices[symbol] for symbol in needed}
+    dates = _comparison_dates(flows, chosen, as_of)
     macro_snapshot = macro if macro is not None else (load_macro() if _use_cpih(cpi) else None)
     books = []
     first_sim = None
     for name, strategy, weights in prepared:
-        simulated = simulate(flows, chosen, strategy, as_of=as_of)
+        simulated = simulate(flows, chosen, strategy, as_of=as_of, comparison_dates=dates)
         if first_sim is None:
             first_sim = simulated
         metrics = dict(simulated["metrics"])
@@ -873,8 +891,9 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
     if missing:
         raise PriceError("Missing price series")
     chosen = {symbol: prices[symbol] for symbol in needed}
-    left = simulate(flows, chosen, strategy, as_of=as_of)
-    right = simulate(flows, chosen, bench, as_of=as_of)
+    dates = _comparison_dates(flows, chosen, as_of)
+    left = simulate(flows, chosen, strategy, as_of=as_of, comparison_dates=dates)
+    right = simulate(flows, chosen, bench, as_of=as_of, comparison_dates=dates)
     comparison = dict(
         strategy_terminal=left["metrics"]["terminal_value"],
         benchmark_terminal=right["metrics"]["terminal_value"],

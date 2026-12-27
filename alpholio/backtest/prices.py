@@ -624,8 +624,6 @@ def close_on_or_before(series, day, *, limit=5):
 
 
 def calendar(series_map, start, end):
-    days = sorted({day for item in series_map.values() for day in item["closes"]
-                   if start <= day <= end})
-    if not days:
-        raise PriceError("No prices in range")
-    return days
+    """Executable dates shared by every leg, regardless of strategy order."""
+    common = set.intersection(*(set(item["closes"]) for item in series_map.values()))
+    return sorted(day for day in common if start <= day <= end)
