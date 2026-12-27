@@ -147,8 +147,6 @@ def price_fingerprint(db=None, *, csv_path=None, cache_path=None):
     sqlite = None
     if db is not None:
         try:
-            from alpholio.market.cache import ensure_price_tables
-            ensure_price_tables(db)
             meta = {key: value for key, value in db.execute(
                 "SELECT key, value FROM market_price_meta"
             )}

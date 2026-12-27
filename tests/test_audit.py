@@ -123,7 +123,7 @@ class YahooAndCacheTests(unittest.TestCase):
             "chart": {"result": [{
                 "meta": {"currency": "GBP", "symbol": "VWRL.L"},
                 "timestamp": [stamp],
-                "indicators": {"quote": [{"close": [123.45]}]},
+                "indicators": {"adjclose": [{"adjclose": [123.45]}]},
             }], "error": None},
         }, symbol="VWRL")
         self.assertEqual(gbp["closes"][date(2024, 1, 2)], Decimal("123.45"))
@@ -133,7 +133,7 @@ class YahooAndCacheTests(unittest.TestCase):
             "chart": {"result": [{
                 "meta": {"currency": "GBp", "symbol": "VUSA.L"},
                 "timestamp": [stamp],
-                "indicators": {"quote": [{"close": [9876]}]},
+                "indicators": {"adjclose": [{"adjclose": [9876]}]},
             }], "error": None},
         }, symbol="VUSA")
         self.assertEqual(pence["closes"][date(2024, 1, 2)], Decimal("98.76"))
@@ -155,7 +155,7 @@ class YahooAndCacheTests(unittest.TestCase):
             "chart": {"result": [{
                 "meta": {"currency": "GBP", "symbol": "VWRL.L"},
                 "timestamp": [int(datetime(2024, 1, 2, 8, tzinfo=UTC).timestamp())],
-                "indicators": {"quote": [{"close": [110]}]},
+                "indicators": {"adjclose": [{"adjclose": [110]}]},
             }], "error": None},
         }, symbol="VWRL")
         save_sqlite_prices(db, {"VWRL": series}, source="yahoo")
@@ -185,7 +185,7 @@ class YahooAndCacheTests(unittest.TestCase):
                 "chart": {"result": [{
                     "meta": {"currency": "GBp", "symbol": "VWRL.L"},
                     "timestamp": [stamp],
-                    "indicators": {"quote": [{"close": [12345]}]},
+                    "indicators": {"adjclose": [{"adjclose": [12345]}]},
                 }], "error": None},
             }
 

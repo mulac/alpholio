@@ -223,17 +223,18 @@ Replay broker cash flows against an allocation:
 uv run --locked python main.py backtest --weights VWRL:0.6,VUSA:0.4 --benchmark VWRL
 ```
 
-The default price source is a bundled deterministic fixture so the command and
-UI work offline. After `POST /api/prices/refresh`, daily closes are stored in
-SQLite on the ledger volume and reused as `price_source: cache`. Live refresh
-tries Yahoo Finance v8 first (`VWRL` → `VWRL.L` and the other London tickers),
-then Stooq. Core London ETFs are `VWRL.L`, `VUSA.L`, `VWRP.L`, `VUAG.L`,
-`IGLT.L`, `SGLN.L` and `CSH2.L`; `VHVG.L` and `VAGP.L` are optional. Yahoo
-`GBp`/`GBX` quotes are divided by 100; pound quotes are left unchanged. `SGLN.L`
-and `CSH2.L` print in pence. Fixture prices remain an explicit last resort and
-are badged in the API and UI. Point `--prices` or `PRICE_SERIES` at a CSV with
-`date,symbol,currency,close` for real history. `--cache` / `PRICE_CACHE` reuse a
-JSON series. `--live` may fetch public quotes when online; tests never do.
+Sample mode uses bundled demonstration prices. Personal reports require GBP
+total-return data for every security. Run `POST /api/prices/refresh` for
+adjusted London closes from Yahoo Finance, or use `--prices` with a CSV.
+
+```csv
+date,symbol,currency,close,kind
+2026-01-02,VWRL,GBP,100,total_return
+```
+
+The example is synthetic. CSV values must be in pounds. Yahoo GBp and GBX
+are divided by 100. Refresh older caches once to establish units and return
+conventions. Missing data stops the comparison. No sample data fills gaps.
 Bank spending is excluded unless `--include-bank-spending` is set. Broker
 deposits and withdrawals are the default funding source so Monzo transfers are
 not double-counted. Alpholio also matches an outflow in one account to an

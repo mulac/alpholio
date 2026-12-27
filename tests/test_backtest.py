@@ -36,7 +36,7 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(series["VWRL"]["closes"][date(2024, 1, 2)], Decimal("100"))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "prices.csv"
-            path.write_text("date,symbol,currency,close\n2024-01-02,VWRL,GBP,100\n2024-02-01,VWRL,GBP,110\n")
+            path.write_text("date,symbol,currency,close,kind\n2024-01-02,VWRL,GBP,100,total_return\n2024-02-01,VWRL,GBP,110,total_return\n")
             loaded = load_csv(path)
             self.assertEqual(loaded["VWRL"]["closes"][date(2024, 2, 1)], Decimal("110"))
             with self.assertRaises(PriceError):

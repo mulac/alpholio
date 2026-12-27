@@ -17,12 +17,17 @@ def offline():
 
 
 def _series(symbol, currency, kind, closes):
+    expected = "cash" if symbol == "CASH" else "total_return"
+    if currency != BASE or kind != expected:
+        raise PriceError(f"{symbol} requires GBP {expected} prices")
     parsed = {}
     for day, close in closes.items():
         stamp = day if isinstance(day, date) else date.fromisoformat(str(day))
         value = close if isinstance(close, Decimal) else Decimal(str(close))
         if not value.is_finite() or value <= 0:
             raise PriceError("Invalid price")
+        if stamp in parsed:
+            raise PriceError("Duplicate quote")
         parsed[stamp] = value
     if not parsed:
         raise PriceError("Empty price series")
@@ -129,15 +134,6 @@ def _sanity_check_gbp(symbol, closes, quoted_currency):
     mid = _median(values)
     if _in_band(mid, band):
         return closes, quoted_currency
-    scaled_down = {day: value / Decimal(100) for day, value in closes.items()}
-    scaled_up = {day: value * Decimal(100) for day, value in closes.items()}
-    if _in_band(_median(list(scaled_down.values())), band) and mid > band[1]:
-        # Quoted as pounds but the prints are still in pence.
-        return scaled_down, "GBp"
-    if _in_band(_median(list(scaled_up.values())), band) and mid < band[0]:
-        raise PriceError("GBP prices look like they were divided by 100")
-    if listing in PENCE_LISTINGS and mid > band[1]:
-        raise PriceError("Pence quote was left undivided")
     raise PriceError("Price units look inconsistent with GBP")
 
 
@@ -162,7 +158,13 @@ def parse_yahoo_chart(payload, *, symbol):
     timestamps = result.get("timestamp") or []
     indicators = result.get("indicators") or {}
     adj = ((indicators.get("adjclose") or [{}])[0] or {}).get("adjclose")
-    closes_raw = adj or ((indicators.get("quote") or [{}])[0] or {}).get("close") or []
+    if currency not in PENCE | {BASE}:
+        raise PriceError(f"Unverified GBP quote currency for {symbol}")
+    if meta.get("symbol") and _listing(meta["symbol"]) != _listing(symbol):
+        raise PriceError(f"Unexpected ticker for {symbol}")
+    closes_raw = adj
+    if not closes_raw or len(timestamps) != len(closes_raw):
+        raise PriceError(f"Missing adjusted closes for {symbol}")
     if not timestamps or not closes_raw:
         raise PriceError("Yahoo Finance returned no quotes")
     closes = {}
@@ -173,6 +175,8 @@ def parse_yahoo_chart(payload, *, symbol):
         gbp = _to_gbp(close, currency)
         if not gbp.is_finite() or gbp <= 0:
             continue
+        if day in closes:
+            raise PriceError("Duplicate adjusted close")
         closes[day] = gbp
     if not closes:
         raise PriceError("Yahoo Finance returned no quotes")

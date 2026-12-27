@@ -192,6 +192,9 @@ def _macro(settings):
 
 
 def _prices(settings, symbols, live=False, db=None, sample=False):
+    if sample:
+        from alpholio.backtest.prices import load_fixture
+        return load_fixture(symbols, macro=_macro(settings)), "fixture"
     cache = _cache_path(settings)
     csv_path = settings.price_series
     owned = False

@@ -155,7 +155,7 @@ class BankRateCashTests(unittest.TestCase):
 class GbpNormalisationTests(unittest.TestCase):
     def _chart(self, symbol, currency, close, adj=None):
         stamp = 1704182400  # 2024-01-02 08:00 UTC
-        indicators = {"quote": [{"close": [close]}]}
+        indicators = {"adjclose": [{"adjclose": [close]}]}
         if adj is not None:
             indicators["adjclose"] = [{"adjclose": [adj]}]
         return parse_yahoo_chart({
@@ -190,8 +190,8 @@ class GbpNormalisationTests(unittest.TestCase):
         self.assertEqual(gbx["closes"][date(2024, 1, 2)], Decimal("55.19"))
 
     def test_undivided_pence_and_overdivided_pounds_are_caught(self):
-        corrected = self._chart("SGLN.L", "GBP", 5519)
-        self.assertEqual(corrected["closes"][date(2024, 1, 2)], Decimal("55.19"))
+        with self.assertRaises(ValueError):
+            self._chart("SGLN.L", "GBP", 5519)
         with self.assertRaises(Exception):
             self._chart("VWRL.L", "GBp", 1.3803)
 

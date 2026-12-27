@@ -185,19 +185,9 @@ CREATE VIEW IF NOT EXISTS posted_events AS
     FROM events e JOIN accounts a ON a.id=e.account
     LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
     WHERE coalesce(d.status,'posted')='posted';
-CREATE TABLE IF NOT EXISTS market_prices(
-    symbol TEXT NOT NULL,
-    date TEXT NOT NULL,
-    close_gbp TEXT NOT NULL,
-    source TEXT NOT NULL,
-    fetched_at TEXT NOT NULL,
-    PRIMARY KEY(symbol, date)
-);
-CREATE TABLE IF NOT EXISTS market_price_meta(
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
 """)
+    from alpholio.market.cache import ensure_price_tables
+    ensure_price_tables(db)
     db.execute("DROP VIEW IF EXISTS provider_status")
     db.executescript("""
 CREATE VIEW IF NOT EXISTS provider_status AS

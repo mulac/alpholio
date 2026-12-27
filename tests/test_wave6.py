@@ -149,14 +149,14 @@ class TotalsTests(unittest.TestCase):
 
 
 class PriceStatusTests(unittest.TestCase):
-    def test_status_reports_fixture_coverage(self):
+    def test_empty_cache_reports_no_coverage(self):
         status = price_status()
         tickers = {row["ticker"]: row for row in status["tickers"]}
         self.assertIn("VWRL.L", tickers)
         self.assertIn("VUSA.L", tickers)
-        self.assertEqual(tickers["VWRL.L"]["first_date"], "2024-01-02")
-        self.assertGreater(tickers["VWRL.L"]["row_count"], 0)
-        self.assertEqual(status["source"], "fixture")
+        self.assertIsNone(tickers["VWRL.L"]["first_date"])
+        self.assertEqual(tickers["VWRL.L"]["row_count"], 0)
+        self.assertEqual(status["source"], "unavailable")
 
     def test_refresh_reports_offline_without_raising(self):
         with tempfile.TemporaryDirectory() as folder:

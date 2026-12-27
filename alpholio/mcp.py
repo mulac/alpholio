@@ -197,6 +197,12 @@ def call_tool(settings, name, arguments, prices_loader):
     if name not in TOOL_NAMES:
         raise ValueError("Unknown tool")
     sample = _truthy(arguments.get("sample"))
+    if sample:
+        from alpholio.backtest.prices import load_fixture
+
+        def prices_loader(symbols):
+            return load_fixture(symbols, macro=load_macro(cache_path=default_cache_path(settings.db))), "fixture"
+
     db, owned = _open_db(settings, sample)
     try:
         configured = () if sample else configured_accounts(settings)
