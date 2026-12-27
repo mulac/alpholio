@@ -15,7 +15,7 @@ Design summary
   counterparty/reference evidence, and a tier: ``exact_match`` or
   ``probable_match``.
 * Pairs are chosen by a minimum-cost assignment (Jonker-Volgenant shortest
-  augmenting path) that maximises cardinality first and total score second, so
+  augmenting path) that prioritises exact matches, then cardinality and score, so
   two identical same-day transfers pair 1-to-1 and an early greedy choice can
   never block a better global assignment.
 * Manual overrides (force a pair, forbid a pair, lock a row as external) are
@@ -32,6 +32,7 @@ Design summary
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -519,26 +520,55 @@ def _assign(cost: list[list[float]]) -> list[int]:
     return result
 
 
+def _components(outs, inns, candidates):
+    """Only legs connected by feasible edges can compete for a match."""
+    neighbors = {}
+    for left, right in candidates:
+        neighbors.setdefault(left, set()).add(right)
+        neighbors.setdefault(right, set()).add(left)
+    order = {leg.id: i for i, leg in enumerate((*outs, *inns))}
+    for out in outs:
+        if out.id not in neighbors:
+            continue
+        group = set()
+        stack = [out.id]
+        while stack:
+            key = stack.pop()
+            if key not in group:
+                group.add(key)
+                stack.extend(neighbors.pop(key))
+        indices = sorted(order[key] for key in group)
+        yield ([outs[i] for i in indices if i < len(outs)],
+               [inns[i - len(outs)] for i in indices if i >= len(outs)])
+
+
 def _solve(
     outs: Sequence[LedgerFlow],
     inns: Sequence[LedgerFlow],
     candidates: Mapping[tuple[str, str], _Candidate],
 ) -> list[_Candidate]:
-    """Maximum-cardinality, then maximum-score, 1-to-1 assignment."""
+    """Maximise exact count, then total pair count, then total score."""
     if not outs or not inns or not candidates:
         return []
-    big = 1e6
     rows, cols = list(outs), list(inns)
     transposed = len(rows) > len(cols)
     if transposed:
         rows, cols = cols, rows
+    # One extra exact match outweighs every possible review-only edge.
+    # A single edge scores at most 100 points.
+    pair_weight = len(rows) * 100 + 1
+    exact_weight = (len(rows) + 1) * pair_weight
     cost: list[list[float]] = []
     for r in rows:
         line: list[float] = []
         for c in cols:
             key = (c.id, r.id) if transposed else (r.id, c.id)
             cand = candidates.get(key)
-            line.append(_INF / 2 if cand is None else -(big + cand.score))
+            if cand is None:
+                line.append(_INF)
+            else:
+                bonus = exact_weight if cand.tier is Confidence.EXACT else 0
+                line.append(-(bonus + pair_weight + cand.score))
         line.extend([0.0] * len(rows))  # dummy columns: leave unmatched
         cost.append(line)
     assignment = _assign(cost)
@@ -646,26 +676,38 @@ def deduplicate(
     inns = [f for f in pool if (f.amount_base or 0) > 0]
 
     candidates: dict[tuple[str, str], _Candidate] = {}
-    rejected: dict[str, list[tuple[str, str]]] = {}
+    rejected: dict[str, set[str]] = {}
     best: dict[str, tuple[int, str]] = {}
+    # Cumulative ranks preserve (start, end] even across holiday weekends.
+    rank: dict[date, int] = {}
+    previous = None
+    for leg in pool:
+        day = leg.day
+        if day not in rank:
+            rank[day] = (0 if previous is None else rank[previous] +
+                         business_days_between(previous, day, cfg.holidays))
+            previous = day
+    incoming = [rank[leg.day] for leg in inns]
     for out in outs:
-        for inn in inns:
+        start = bisect_left(incoming, rank[out.day] - cfg.posting_skew_business_days)
+        stop = bisect_right(incoming, rank[out.day] + cfg.max_lag_business_days)
+        for inn in inns[start:stop]:
             if frozenset((out.id, inn.id)) in forbidden:
-                rejected.setdefault(out.id, []).append((inn.id, "manual_forbidden"))
-                rejected.setdefault(inn.id, []).append((out.id, "manual_forbidden"))
-                continue
-            result = _candidate(out, inn, cfg)
+                result = "manual_forbidden"
+            else:
+                result = _candidate(out, inn, cfg)
             if isinstance(result, str):
                 if result not in {"same_account", "not_a_bank_broker_pair"}:
-                    rejected.setdefault(out.id, []).append((inn.id, result))
-                    rejected.setdefault(inn.id, []).append((out.id, result))
+                    rejected.setdefault(out.id, set()).add(result)
+                    rejected.setdefault(inn.id, set()).add(result)
                 continue
             candidates[(out.id, inn.id)] = result
             for me, other in ((out.id, inn.id), (inn.id, out.id)):
                 if me not in best or result.score > best[me][0]:
                     best[me] = (result.score, other)
 
-    for cand in _solve(outs, inns, candidates):
+    groups = _components(outs, inns, candidates)
+    for cand in (c for left, right in groups for c in _solve(left, right, candidates)):
         applied = cand.tier is Confidence.EXACT
         matches.append(
             Match(
@@ -694,7 +736,7 @@ def deduplicate(
         if f.id in best:
             why = "candidate_taken_by_better_global_assignment"
         elif f.id in rejected:
-            why = "rejected:" + ",".join(sorted({r for _, r in rejected[f.id]}))
+            why = "rejected:" + ",".join(sorted(rejected[f.id]))
         best_score: int | None = None
         best_other: str | None = None
         if f.id in best:

@@ -229,33 +229,35 @@ class BipartiteAssignmentTests(unittest.TestCase):
         self.assertEqual(len(res.unmatched), 1)
         self.assertEqual(res.unmatched[0].reason, "candidate_taken_by_better_global_assignment")
 
+    def test_sparse_assignment_matches_dense_objective(self):
+        from alpholio.transfers import _candidate, _solve
+
+        rng = random.Random(321)
+        cfg = MatchConfig()
+        for _ in range(60):
+            days = [_at(2026, 4, 1) + timedelta(days=rng.randrange(25)) for _ in range(12)]
+            outs = [_monzo(f"m{i}", d, "-100", counterparty="IBKR")
+                    for i, d in enumerate(days[:6])]
+            inns = [_broker(f"b{i}", "ibkr", d, "100") for i, d in enumerate(days[6:])]
+            edges = {(a.id, b.id): c for a in outs for b in inns
+                     if not isinstance(c := _candidate(a, b, cfg), str)}
+            dense = _solve(outs, inns, edges)
+            sparse = deduplicate(outs + inns, config=cfg).matches
+            self.assertEqual(len(sparse), len(dense))
+            self.assertEqual(sum(c.score for c in sparse), sum(c.score for c in dense))
+
+    def test_two_review_suggestions_cannot_displace_a_verified_pair(self):
+        day = _at(2026, 3, 3)
+        flows = [_monzo("m1", day, "-100", counterparty="IBKR"),
+                 _monzo("m2", day, "-102"),
+                 _broker("b1", "ibkr", day, "100"),
+                 _broker("b2", "ibkr", day, "96")]
+        match, = deduplicate(flows).applied_pairs
+        self.assertEqual((match.outflow_id, match.inflow_id), ("m1", "b1"))
+
     def test_global_assignment_beats_greedy_stranding_trap(self):
-        # Greedy trap:
-        # m_early (Mon 2 Mar) can match t_mid (Thu 5 Mar, lag 3) OR t_early (Tue 3 Mar, lag 1).
-        # m_late  (Thu 5 Mar) can ONLY match t_mid (Thu 5 Mar, lag 0); it CANNOT match t_early (lag -2).
-        # A greedy algorithm matching m_early -> t_early works, whereas if m_early is on Wed 4 Mar
-        # and m_late is on Mon 2 Mar:
-        #   m_a (Mon 2 Mar) -> t_x (Tue 3 Mar, lag 1) OR t_y (Thu 5 Mar, lag 3)
-        #   m_b (Tue 3 Mar) -> t_x (Tue 3 Mar, lag 0) ONLY if t_y is Fri 6 Mar? No:
-        #   m_a (Mon 2 Mar): eligible for t_1 (Mon 2 Mar, lag 0) and t_2 (Thu 5 Mar, lag 3)
-        #   m_b (Thu 5 Mar): eligible ONLY for t_2 (Thu 5 Mar, lag 0) — t_1 is lag -3 (ineligible)
-        # Better classic greedy trap:
-        #   m1 (Mon 2 Mar): eligible for t1 (Tue 3 Mar, lag 1) and t2 (Thu 5 Mar, lag 3)
-        #   m2 (Wed 4 Mar): eligible for t1 (Tue 3 Mar, lag -1) and t2 (Thu 5 Mar, lag 1)
-        # Even sharper (cardinality trap where greedy strands 1 pair!):
-        #   m1 (Mon 2 Mar): eligible for t1 (Tue 3 Mar, lag 1) [score 97] and t2 (Thu 5 Mar, lag 3) [score 89]
-        #   m2 (Fri 6 Mar): NOT eligible for t1 (lag -3), eligible ONLY for t2 (Thu 5 Mar, lag -1)!
-        #   A greedy matcher picking highest score for m1 chooses m1->t2? No, m1->t1 leaves m2->t2.
-        #   Flip it:
-        #   m1 (Mon 2 Mar): t1 (Mon 2 Mar, lag 0, score 100) and t2 (Thu 5 Mar, lag 3, score 89)
-        #   m2 (Thu 5 Mar): t1 (Mon 2 Mar, lag -3, INELIGIBLE) and t2 (Thu 5 Mar, lag 0, score 100)
-        #   Now flip so m1's greedy nearest IS the only match for m2:
-        #   m1 (Mon 2 Mar): t_shared (Thu 5 Mar, lag 3) is farther than t_only_m1 (Tue 3 Mar, lag 1)...
-        #   We want m1's NEAREST to be t_only_m2:
-        #   m1 (Tue 3 Mar): t_only_m2 (Tue 3 Mar, lag 0, score 100) and t_late (Fri 6 Mar, lag 3, score 89)
-        #   m2 (Mon 2 Mar): t_only_m2 (Tue 3 Mar, lag 1, score 97) ONLY! (t_late is Fri 6 Mar = lag 4, INELIGIBLE!)
-        #   If processed by highest score or if m1 takes t_only_m2 (lag 0), m2 is STRANDED!
-        #   Global bipartite assignment MUST assign m2 -> t_only_m2 and m1 -> t_late (cardinality 2)!
+        # Only Tuesday's outflow can reach the Friday deposit. Taking its
+        # same-day match would leave Monday's outflow stranded.
         flows = [
             _monzo("m_mon", _at(2026, 3, 2, 9), "-500", counterparty="Trading 212"),
             _monzo("m_tue", _at(2026, 3, 3, 9), "-500", counterparty="Trading 212"),
