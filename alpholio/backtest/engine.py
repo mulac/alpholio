@@ -34,7 +34,6 @@ class Strategy:
     weights: dict
     rebalance: str = "on_flow"
     cost_bps: int = 0
-    reinvest_income: bool = True
 
     def normalised(self):
         if self.rebalance not in {"on_flow", "monthly", "never"}:

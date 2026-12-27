@@ -3,7 +3,7 @@
 from collections import defaultdict
 from datetime import date
 import math
-from decimal import Decimal, localcontext
+from decimal import Decimal
 
 from alpholio.inputs import parse_finite_decimal
 
