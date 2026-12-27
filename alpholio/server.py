@@ -753,17 +753,17 @@ def handler_for(status):
             requested = requested_as_of(as_of)
             provider = body.get("provider") or (query.get("provider") or [None])[0]
             account = body.get("account") or (query.get("account") or [None])[0]
+            snapshot = _macro(status.settings)
             compared = compare_strategies(
                 db, prices, specs, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=requested,
                 real=True, cpi=_cpi(query, body),
                 price_source=source, provider=provider, account=account,
-                macro=_macro(status.settings),
+                macro=snapshot,
             )
             compared["sample"] = sample
             compared["price_source"] = source
-            payload = yearly_analytics(
-                compared, snapshot=_macro(status.settings))
+            payload = yearly_analytics(compared, snapshot=snapshot)
             payload["sample"] = sample
             payload["price_source"] = source
             payload["provider"] = provider
