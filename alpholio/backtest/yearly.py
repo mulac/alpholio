@@ -22,7 +22,7 @@ def _day(point):
     return date.fromisoformat(point["date"])
 
 
-PARTIAL_START_CUTOFF = 15  # A start after 15 January is a partial calendar year.
+BOUNDARY_DAYS = 5  # Calendar days, allowing for weekends and market holidays.
 MONTH_ABBR = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -34,8 +34,8 @@ def _month_abbr(day):
 
 
 def year_is_partial(year, *, as_of=None, start=None):
-    """True when the year starts after 15 January or is the current incomplete year."""
-    if start is not None and start > date(year, 1, PARTIAL_START_CUTOFF):
+    """True when the year starts late or is the current incomplete year."""
+    if start is not None and (start - date(year, 1, 1)).days > BOUNDARY_DAYS:
         return True
     if as_of is not None and year == as_of.year and as_of < date(year, 12, 31):
         return True
@@ -44,7 +44,7 @@ def year_is_partial(year, *, as_of=None, start=None):
 
 def year_label(year, *, as_of=None, start=None):
     """Completed years stay numeric. Partial starts and the in-progress year are marked."""
-    start_partial = start is not None and start > date(year, 1, PARTIAL_START_CUTOFF)
+    start_partial = start is not None and (start - date(year, 1, 1)).days > BOUNDARY_DAYS
     current_incomplete = False
     if as_of is not None and year == as_of.year and as_of < date(year, 12, 31):
         current_incomplete = True
@@ -97,7 +97,8 @@ def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None)
                     partial=False, nominal=None, real=None, start=None, end=None,
                     start_date=None, end_date=None)
     coverage_start, coverage_end = in_year[0][0], in_year[-1][0]
-    prior = [item for item in points if item[0].year == year - 1]
+    prior = [item for item in points if item[0].year == year - 1
+             and (date(year - 1, 12, 31) - item[0]).days <= BOUNDARY_DAYS]
     start_day, start_level, _ = prior[-1] if prior else in_year[0]
     if not prior:
         start_level = _opening_level(in_year[0])
@@ -109,11 +110,19 @@ def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None)
         change = end_level / start_level - ONE
     key = "real" if real else "nominal"
     label_as_of = as_of or points[-1][0]
+    boundary = min(date(year, 12, 31), label_as_of)
+    stale_end = (boundary - coverage_end).days > BOUNDARY_DAYS
+    missing_open = not prior and "opening_index" not in in_year[0][2]
+    # A valid prior close covers the opening even if the next quote is late.
+    start = None if prior else coverage_start
+    label = year_label(year, as_of=label_as_of, start=start)
+    if stale_end or (missing_open and not year_is_partial(year, start=start)):
+        label = f"{year} (partial)"
     payload = dict(
         year=year,
-        label=year_label(year, as_of=label_as_of, start=coverage_start),
+        label=label,
         available=change is not None,
-        partial=year_is_partial(year, as_of=label_as_of, start=coverage_start),
+        partial=stale_end or missing_open or year_is_partial(year, as_of=label_as_of, start=start),
         start=start_day.isoformat(),
         end=end_day.isoformat(),
         start_date=None if coverage_start is None else coverage_start.isoformat(),
