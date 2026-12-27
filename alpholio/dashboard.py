@@ -225,6 +225,10 @@ details.quiet summary{cursor:pointer;font-weight:600}
           <label>Overnight Cash (CSH2) <input data-optional="1" data-name="Overnight Cash (CSH2)" value="CSH2:1"></label>
         </div>
         <div class="toolbar">
+          <label>Rebalance all strategies
+            <select id="compare-rebalance"><option>on_flow</option><option>monthly</option><option>never</option></select>
+          </label>
+          <label>Cost bps <input id="compare-cost" type="number" value="0" min="0" max="9999" required></label>
           <label class="check"><input type="checkbox" id="compare-real"> Real terms (inflation-adjusted)</label>
           <label>Save first strategy as <input id="compare-preset-name" placeholder="US Tilt 70/30" maxlength="80"></label>
           <button type="button" class="secondary" id="save-compare-preset">Save preset</button>
@@ -988,7 +992,7 @@ function compareChart(svg, tip, overlay, names){
   const x = i => 36 + i*(568/Math.max(overlay.length-1,1));
   const y = v => 210 - ((v-min)/(max-min||1))*180;
   const poly = (vals,color) => "<polyline fill='none' stroke='"+color+"' stroke-width='2' points='"+vals.map((v,i)=>x(i)+","+y(v)).join(" ")+"'/>";
-  const points = overlay.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>"+names.map(name=>name+" "+gbp(((real?p.real_values:p.values)||{})[name])).join("<br>")}));
+  const points = overlay.map((p,i)=>({x:x(i), tip:"<strong>"+p.date+"</strong><br>"+names.map(name=>esc(name)+" "+gbp(((real?p.real_values:p.values)||{})[name])).join("<br>")}));
   const colors = compareColors();
   const paint = (pt, idx, cross) => {
     svg.innerHTML = names.map((name,i)=>poly(series[i], colors[i%colors.length])).join("")
@@ -1188,28 +1192,46 @@ async function loadTaxSummary(){
     if(status){ status.className = "status-line err"; status.textContent = err.message || "Tax-year summary unavailable"; }
   }
 }
+function comparisonStrategy(input, index){
+  const weights = input.value.trim();
+  const label = weights===input.defaultValue ? input.dataset.name : "Custom "+(index+1);
+  input.parentElement.firstChild.textContent = label+" ";
+  return {name: weights===input.defaultValue ? label : label+" · "+weights, weights};
+}
+function comparisonRequest(){
+  const inputs = [...document.querySelectorAll("#strategy-editors input")];
+  if(moreBenchmarks) inputs.push(...document.querySelectorAll("#optional-editors input"));
+  return {
+    strategies: inputs.map(comparisonStrategy),
+    rebalance: document.getElementById("compare-rebalance").value,
+    cost_bps: Number(document.getElementById("compare-cost").value),
+    sample: sampleMode, real: realTerms || document.getElementById("compare-real").checked,
+    provider: accountFilter.provider||undefined, account: accountFilter.account||undefined
+  };
+}
+function applyComparisonPreset(button){
+  document.querySelector("#strategy-editors input").value = button.dataset.weights;
+  document.getElementById("compare-rebalance").value = button.dataset.rebalance;
+  document.getElementById("compare-cost").value = button.dataset.cost;
+}
 async function runCompare(){
   const status = document.getElementById("compare-status");
-  const strategies = [...document.querySelectorAll("#strategy-editors input")].map(input=>({
-    name: input.getAttribute("data-name"), weights: input.value
-  }));
-  if(moreBenchmarks){
-    [...document.querySelectorAll("#optional-editors input")].forEach(input=>{
-      strategies.push({name: input.getAttribute("data-name"), weights: input.value});
-    });
-  }
   const revision = resetReport("compare");
+  if(!document.getElementById("compare-cost").reportValidity()){
+    setCompareBusy(false);
+    return;
+  }
   setCompareBusy(true);
-  const realOn = realTerms || document.getElementById("compare-real").checked;
-  const body = await readReport("compare", revision, "compare-status", withSample("/api/backtest/compare"), {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({strategies, sample: sampleMode, real: realOn, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
-  });
+  const request = comparisonRequest();
+  const realOn = request.real;
+  const options = {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(request)};
+  const body = await readReport("compare", revision, "compare-status", withSample("/api/backtest/compare"), options);
   if(revision!==revisions.compare) return;
   setCompareBusy(false);
   if(!body) return;
   showAsOfWarning("compare", body);
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"unavailable")+(body.price_source==="fixture"?" (demonstration only)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
+  status.textContent += " · "+request.rebalance+" · "+request.cost_bps+" bps";
   const books = body.strategies.concat(body.actual_portfolio ? [body.actual_portfolio] : []);
   const names = body.strategies.map(s=>s.name);
   const colors = compareColors();
@@ -1238,16 +1260,13 @@ async function runCompare(){
     if(name===best) tr.classList.add("rank-best");
     if(name===low) tr.querySelector("td:last-child").classList.add("rank-dd");
   });
-  await loadYearly(strategies, revision);
+  await loadYearly(options, revision);
 }
-async function loadYearly(strategies, revision){
+async function loadYearly(options, revision){
   const status = document.getElementById("yearly-status");
   if(!status) return;
   status.className = "status-line muted"; status.textContent = "Loading calendar-year returns…";
-  const body = await readReport("compare", revision, "yearly-status", withSample("/api/backtest/yearly"), {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({strategies, sample: sampleMode, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
-  });
+  const body = await readReport("compare", revision, "yearly-status", withSample("/api/backtest/yearly"), options);
   if(!body) return;
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"unavailable");
   const years = body.calendar_years || [];
@@ -1421,6 +1440,12 @@ async function syncAll(){
     await load();
   }catch(err){ setStatus("sync-all-status", err.message, false); }
 }
+document.querySelectorAll("#strategy-editors input, #optional-editors input, #compare-rebalance, #compare-cost")
+  .forEach((input, index)=>input.addEventListener("input", ()=>{
+    if(input.dataset.name) comparisonStrategy(input, index);
+    resetReport("compare");
+    setCompareBusy(false);
+  }));
 document.getElementById("run-compare").onclick = ()=>runCompare().catch(err=>{
   setCompareBusy(false);
   document.getElementById("compare-status").innerHTML = "<span class=err>"+esc(err.message||"Compare failed")+"</span>";
@@ -1530,8 +1555,10 @@ document.getElementById("save-preset").onclick = ()=>savePreset(
   document.getElementById("cost-bps").value
 );
 document.getElementById("save-compare-preset").onclick = ()=>{
-  const first = document.querySelector("#strategy-editors input");
-  savePreset(document.getElementById("compare-preset-name").value, first.value, "VWRL", "on_flow", 0);
+  if(!document.getElementById("compare-cost").reportValidity()) return;
+  const request = comparisonRequest();
+  savePreset(document.getElementById("compare-preset-name").value, request.strategies[0].weights,
+             "VWRL", request.rebalance, request.cost_bps);
 };
 function renderMonthlySavings(summary){
   const totals = summary.totals || {};
@@ -1579,22 +1606,20 @@ async function savePreset(name, weights, benchmark, rebalance, cost){
     document.getElementById("compare-preset-name").value = "";
   }catch(err){ setStatus("backtest-status", err.message, false); }
 }
-function applyPreset(button, run){
+function applyPreset(button){
   document.getElementById("weights").value = button.getAttribute("data-weights");
   document.getElementById("benchmark").value = button.getAttribute("data-benchmark") || "VWRL";
   document.getElementById("rebalance").value = button.getAttribute("data-rebalance") || "on_flow";
   document.getElementById("cost-bps").value = button.getAttribute("data-cost") || "0";
-  const first = document.querySelector("#strategy-editors input");
-  if(first) first.value = button.getAttribute("data-weights");
-  if(run) runBacktest();
+  runBacktest();
 }
 document.getElementById("saved-presets").addEventListener("click", ev=>{
   const button = ev.target.closest("button[data-weights]");
-  if(button) applyPreset(button, true);
+  if(button) applyPreset(button);
 });
 document.getElementById("compare-presets").addEventListener("click", ev=>{
   const button = ev.target.closest("button[data-weights]");
-  if(button){ applyPreset(button, false); runCompare(); }
+  if(button){ applyComparisonPreset(button); runCompare(); }
 });
 showPage(currentPage());
 if(!location.hash) history.replaceState(null, "", "#overview");
