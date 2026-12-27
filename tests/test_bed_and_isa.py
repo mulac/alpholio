@@ -61,7 +61,7 @@ class DataclassTests(unittest.TestCase):
         self.assertEqual(cfg.isa_allowance_remaining_gbp, Decimal("20000"))
         self.assertEqual(cfg.cgt_annual_exempt_remaining_gbp, Decimal("3000"))
         self.assertEqual(cfg.cgt_rate_pct, Decimal("24"))
-        self.assertEqual(cfg.dividend_tax_rate_pct, Decimal("33.75"))
+        self.assertEqual(cfg.dividend_tax_rate_pct, Decimal("35.75"))
         self.assertFalse(cfg.allow_taxable_gain)
         self.assertEqual(cfg.min_trade_gbp, Decimal("100"))
 
@@ -99,8 +99,8 @@ class GainProfileTests(unittest.TestCase):
         self.assertEqual(p["unrealised_gain_gbp"], Decimal("2000.00"))
         self.assertEqual(p["gain_ratio"], Decimal("0.200000"))
         self.assertEqual(p["friction_per_pound"], Decimal("0.001500"))
-        # 2% * 33.75% + 4% * 24% = 0.00675 + 0.0096
-        self.assertEqual(p["annual_tax_drag_per_pound"], Decimal("0.016350"))
+        # 2% * 35.75% + 4% * 24% = 0.00715 + 0.0096
+        self.assertEqual(p["annual_tax_drag_per_pound"], Decimal("0.016750"))
         for v in p.values():
             self.assertIsInstance(v, Decimal)
 
@@ -113,6 +113,17 @@ class GainProfileTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_cannot_cherry_pick_losses_within_one_pool(self):
+        with self.assertRaisesRegex(ValueError, "one pooled"):
+            plan_bed_and_isa([holding("ABC", cost="15000"), holding(" abc ", cost="5000")])
+
+    def test_external_cgt_is_charged_once(self):
+        external = compare_bed_and_isa_vs_hold(holding(), 5000, 1)
+        internal = compare_bed_and_isa_vs_hold(holding(), 5000, 1, pay_cgt_from_proceeds=True)
+        self.assertEqual(external["external_cash_gbp"], Decimal(240))
+        self.assertEqual(internal["external_cash_gbp"], 0)
+        self.assertEqual(external["advantage_gbp"] - internal["advantage_gbp"], Decimal("14.40"))
+
     def test_full_transfer_within_allowances(self):
         plan = plan_bed_and_isa([holding()])
         self.assertEqual(len(plan.transfers), 1)

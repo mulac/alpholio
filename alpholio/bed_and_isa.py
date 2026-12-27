@@ -4,7 +4,7 @@ Plans which General Investment Account (GIA) holdings to sell and repurchase
 inside a Stocks & Shares ISA, using the ISA subscription allowance and the
 Capital Gains Tax (CGT) annual exempt amount. All money, share, rate and
 percentage values are Decimal instances; percentages are in percent units
-(Decimal("24") means 24%).
+(DEFAULT_CGT_RATE_PCT means 24%).
 
 Modelling assumptions (illustrations, not personal tax advice):
 
@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, localcontext
 
+from alpholio.uk_tax import ISA_ALLOWANCE, CGT_ANNUAL_EXEMPT, cgt_rate, dividend_rate
+
 __all__ = [
     "BedAndIsaConfig",
     "BedAndIsaPlan",
@@ -50,8 +52,8 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 
-DEFAULT_CGT_RATE_PCT = Decimal("24")
-DEFAULT_DIVIDEND_TAX_RATE_PCT = Decimal("33.75")
+DEFAULT_CGT_RATE_PCT = cgt_rate() * HUNDRED
+DEFAULT_DIVIDEND_TAX_RATE_PCT = dividend_rate() * HUNDRED
 
 
 def _dec(value: object, name: str) -> Decimal:
@@ -148,10 +150,10 @@ class GiaHolding:
 class BedAndIsaConfig:
     """Allowances, rates and constraints for one tax year of Bed & ISA."""
 
-    isa_allowance_remaining_gbp: Decimal = Decimal("20000")
-    cgt_annual_exempt_remaining_gbp: Decimal = Decimal("3000")
-    cgt_rate_pct: Decimal = Decimal("24")
-    dividend_tax_rate_pct: Decimal = Decimal("33.75")
+    isa_allowance_remaining_gbp: Decimal = ISA_ALLOWANCE
+    cgt_annual_exempt_remaining_gbp: Decimal = CGT_ANNUAL_EXEMPT
+    cgt_rate_pct: Decimal = DEFAULT_CGT_RATE_PCT
+    dividend_tax_rate_pct: Decimal = DEFAULT_DIVIDEND_TAX_RATE_PCT
     allow_taxable_gain: bool = False
     min_trade_gbp: Decimal = Decimal("100")
 
@@ -254,7 +256,7 @@ def calculate_holding_gain_profile(holding: GiaHolding) -> dict[str, Decimal]:
     """Return market value, unrealised gain, gain ratio, friction and tax drag.
 
     annual_tax_drag_per_pound uses the default higher-rate assumptions (24%
-    CGT, 33.75% dividend tax). gain_ratio is the unrealised gain divided by
+    CGT, 35.75% dividend tax). gain_ratio is the unrealised gain divided by
     market value (negative for a loss), or zero if the holding is worthless.
     """
     with localcontext() as ctx:
@@ -365,6 +367,7 @@ def plan_bed_and_isa(
 ) -> BedAndIsaPlan:
     """Plan Bed & ISA transfers for one tax year.
 
+    Supply one pooled holding per security for one owner. Pay CGT externally.
     Loss-making holdings are realised first (they offset gains and free CGT
     headroom), then the rest are taken in descending order of annual GIA tax
     drag avoided per GBP 1 of friction and CGT cost. Sales are sized
@@ -392,7 +395,14 @@ def _plan(
 ) -> tuple[BedAndIsaPlan, list[tuple[int, Decimal]]]:
     skipped: list[str] = []
     eligible: list[_Candidate] = []
+    # A plan represents one taxpayer. Brokerage lots cannot be selected
+    # independently from the same Section 104 pool.
+    pools: set[str] = set()
     for index, holding in enumerate(holdings):
+        key = holding.symbol.strip().upper()
+        if key in pools:
+            raise ValueError(f"{key} requires one pooled Section 104 holding")
+        pools.add(key)
         if not holding.is_isa_eligible:
             skipped.append(f"{holding.symbol}: not ISA eligible")
             continue
@@ -544,10 +554,10 @@ def project_multi_year_sheltering(
     holdings: Sequence[GiaHolding],
     years: int,
     *,
-    annual_isa_allowance_gbp: Decimal = Decimal("20000"),
-    annual_cgt_exempt_gbp: Decimal = Decimal("3000"),
-    cgt_rate_pct: Decimal = Decimal("24"),
-    dividend_tax_rate_pct: Decimal = Decimal("33.75"),
+    annual_isa_allowance_gbp: Decimal = ISA_ALLOWANCE,
+    annual_cgt_exempt_gbp: Decimal = CGT_ANNUAL_EXEMPT,
+    cgt_rate_pct: Decimal = DEFAULT_CGT_RATE_PCT,
+    dividend_tax_rate_pct: Decimal = DEFAULT_DIVIDEND_TAX_RATE_PCT,
     allow_taxable_gain: bool = False,
 ) -> MultiYearShelterSchedule:
     """Project sheltering a GIA portfolio into an ISA over several tax years.
@@ -637,16 +647,18 @@ def compare_bed_and_isa_vs_hold(
     transfer_gbp: Decimal,
     years: int,
     *,
-    cgt_rate_pct: Decimal = Decimal("24"),
-    dividend_tax_rate_pct: Decimal = Decimal("33.75"),
+    cgt_rate_pct: Decimal = DEFAULT_CGT_RATE_PCT,
+    dividend_tax_rate_pct: Decimal = DEFAULT_DIVIDEND_TAX_RATE_PCT,
+    pay_cgt_from_proceeds: bool = False,
 ) -> dict[str, Decimal]:
     """Compare Bed & ISA now against holding in the GIA for years years.
 
     Both paths reinvest dividends. In the GIA, dividends are taxed yearly and
     the net dividend is reinvested and added to the Section 104 cost; at the
-    horizon the GIA pays exit CGT on its gain. Bed & ISA pays friction and CGT
-    on the gain realised now (no annual exempt amount assumed) out of the
-    proceeds, and the ISA then compounds free of dividend tax and CGT.
+    horizon the GIA pays exit CGT on its gain. The default funds CGT externally
+    as in the planner, charging that outlay against terminal wealth at zero
+    cash yield. Set pay_cgt_from_proceeds to reduce the investment instead.
+    No annual exempt amount is assumed.
     """
     _check_years(years, allow_zero=True)
     amount = _dec(transfer_gbp, "transfer_gbp")
@@ -670,10 +682,16 @@ def compare_bed_and_isa_vs_hold(
         growth = _pct(holding.expected_annual_growth_pct)
         yield_rate = _pct(max(holding.expected_dividend_yield_pct, ZERO))
 
-        isa_value = max(amount - friction - cgt_now, ZERO)
+        if not isinstance(pay_cgt_from_proceeds, bool):
+            raise TypeError("pay_cgt_from_proceeds must be a bool")
+        external = ZERO if pay_cgt_from_proceeds else cgt_now
+        isa_value = amount - friction - (cgt_now - external)
+        if isa_value < ZERO:
+            raise ValueError("sale cannot cover friction and CGT")
         for _ in range(years):
             isa_value = isa_value * (ONE + growth) + isa_value * yield_rate
 
+        isa_value -= external
         gia_value = amount
         gia_basis = basis
         dividends_tax = ZERO
@@ -692,6 +710,7 @@ def compare_bed_and_isa_vs_hold(
             "realised_gain_gbp": _money(gain),
             "friction_gbp": _money(friction),
             "cgt_paid_now_gbp": _money(cgt_now),
+            "external_cash_gbp": _money(external),
             "bed_and_isa_terminal_gbp": _money(isa_value),
             "hold_dividend_tax_gbp": _money(dividends_tax),
             "hold_exit_cgt_gbp": _money(exit_cgt),
