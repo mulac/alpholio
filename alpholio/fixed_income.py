@@ -60,6 +60,8 @@ from datetime import date, datetime
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Literal
 
+from alpholio.uk_tax import tax_year_start as _tax_year_start
+
 __all__ = [
     "BondAnalytics",
     "Cashflow",
@@ -363,10 +365,6 @@ def _solve_yield(
         if hi - lo < _TOL:
             break
     return (lo + hi) / 2
-
-
-def _tax_year_start(d: date) -> int:
-    return d.year if (d.month, d.day) >= (4, 6) else d.year - 1
 
 
 def _gross_equivalent(after_tax_pct: Decimal, tax_pct: Decimal) -> Decimal | None:

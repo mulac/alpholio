@@ -37,11 +37,18 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
-from zoneinfo import ZoneInfo
 
-LONDON = ZoneInfo("Europe/London")
+from alpholio import uk_tax
+from alpholio.uk_tax import (
+    ANNUAL_EXEMPT_AMOUNTS,
+    tax_year_label,
+    tax_year_start,
+)
+from alpholio.uk_tax import (
+    CGT_CHANGE_2024 as RATE_CHANGE_2024,
+)
+
 BED_AND_BREAKFAST_DAYS = 30
-RATE_CHANGE_2024 = date(2024, 10, 30)
 
 Action = Literal["buy", "sell", "split"]
 Rule = Literal["same_day", "bed_and_breakfast", "section_104", "later_acquisition"]
@@ -56,13 +63,6 @@ TAX_WRAPPED_ACCOUNTS = frozenset({
     "isa", "stocks_and_shares_isa", "stocks and shares isa", "cash_isa",
     "sipp", "lisa", "lifetime_isa", "jisa", "junior_isa",
 })
-
-# Annual exempt amount for individuals, by tax year start (6 April).
-ANNUAL_EXEMPT_AMOUNTS: dict[int, Decimal] = {
-    2022: Decimal(12300),
-    2023: Decimal(6000),
-}
-ANNUAL_EXEMPT_FROM_2024 = Decimal(3000)
 
 _ZERO: Decimal = Decimal(0)
 
@@ -91,20 +91,10 @@ def _decimal(value: object, name: str) -> Decimal:
 
 
 def uk_date(value: date | datetime | str) -> date:
-    """UK calendar date of a trade. Aware datetimes are converted to London time."""
-    if isinstance(value, datetime):
-        if value.tzinfo is not None:
-            return value.astimezone(LONDON).date()
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        if len(text) == 10:
-            return date.fromisoformat(text)
-        parsed = datetime.fromisoformat(text)
-        return uk_date(parsed)
-    raise CgtInputError(f"Unsupported trade date: {value!r}")
+    try:
+        return uk_tax.uk_date(value)
+    except ValueError as exc:
+        raise CgtInputError(f"Unsupported trade date: {value!r}") from exc
 
 
 def normalise_wrapper(wrapper: str | None) -> str:
@@ -637,16 +627,6 @@ def compute_cgt(trades: Iterable[TradeLot]) -> CgtResult:
 # ---------------------------------------------------------------- tax years
 
 
-def tax_year_start(day: date) -> int:
-    """Calendar year in which the UK tax year containing ``day`` starts."""
-    return day.year if (day.month, day.day) >= (4, 6) else day.year - 1
-
-
-def tax_year_label(day: date) -> str:
-    start = tax_year_start(day)
-    return f"{start}/{(start + 1) % 100:02d}"
-
-
 def parse_tax_year(tax_year: str) -> int:
     text = str(tax_year).strip().replace("-", "/")
     head = text.split("/", 1)[0]
@@ -657,23 +637,18 @@ def parse_tax_year(tax_year: str) -> int:
 
 def annual_exempt_amount(tax_year: str) -> Decimal:
     start = parse_tax_year(tax_year)
-    if start >= 2024:
-        return ANNUAL_EXEMPT_FROM_2024
-    if start in ANNUAL_EXEMPT_AMOUNTS:
-        return ANNUAL_EXEMPT_AMOUNTS[start]
-    raise CgtInputError(f"No annual exempt amount recorded for tax year {tax_year}")
+    try:
+        return uk_tax.annual_exempt_amount(start)
+    except (KeyError, ValueError) as exc:
+        raise CgtInputError(f"No annual exempt amount recorded for tax year {tax_year}") from exc
 
 
 def cgt_rates(tax_year: str, on: date | None = None) -> dict[str, Decimal]:
-    """Main CGT rates for shares. 2024/25 depends on the disposal date."""
     start = parse_tax_year(tax_year)
-    pre = {"basic": Decimal("0.10"), "higher": Decimal("0.20"), "additional": Decimal("0.20")}
-    post = {"basic": Decimal("0.18"), "higher": Decimal("0.24"), "additional": Decimal("0.24")}
     if start < 2024:
-        return pre
-    if start == 2024 and on is not None and on < RATE_CHANGE_2024:
-        return pre
-    return post
+        return {"basic": Decimal("0.10"), "higher": Decimal("0.20"), "additional": Decimal("0.20")}
+    label = uk_tax.year_label(start)
+    return {band: uk_tax.cgt_rate(band, tax_year=label, on=on) for band in uk_tax.TAX_BANDS}
 
 
 @dataclass(frozen=True)

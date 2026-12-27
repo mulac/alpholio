@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from alpholio.database import number
 from alpholio.ledger import cash_flows, funding_breakdown, is_isa_account, overview
 from alpholio.projection import projection_summary, single_path
-from alpholio.uk_tax import DEFAULT_TAX_BAND, ISA_ALLOWANCE
+from alpholio.uk_tax import DEFAULT_TAX_BAND, ISA_ALLOWANCE, tax_year_start, year_label
 
 LONDON = ZoneInfo("Europe/London")
 ZERO = Decimal(0)
@@ -21,15 +21,8 @@ def london_today():
 
 def uk_tax_year(day):
     """UK tax year runs from 6 April through 5 April inclusive."""
-    if isinstance(day, datetime):
-        day = day.astimezone(LONDON).date()
-    if (day.month, day.day) >= (4, 6):
-        start = date(day.year, 4, 6)
-        end = date(day.year + 1, 4, 5)
-    else:
-        start = date(day.year - 1, 4, 6)
-        end = date(day.year, 4, 5)
-    label = f"{start.year}/{str(end.year)[2:]}"
+    year = tax_year_start(day)
+    start, end, label = date(year, 4, 6), date(year + 1, 4, 5), year_label(year)
     return start, end, label
 
 
