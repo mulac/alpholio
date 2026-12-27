@@ -106,3 +106,44 @@ class NetReturnTests(unittest.TestCase):
                 D(116) + D(m["market_gain_gbp"]) - D(m["trading_cost_gbp"]),
                 places=12,
             )
+
+    def test_entry_cost_is_present_in_the_first_year_and_drawdown(self):
+        from alpholio.backtest.yearly import calendar_year_return, drawdown_stats
+        from alpholio.backtest.risk import compute_risk_metrics
+
+        book = simulate(
+            [flow(1, 101)],
+            {"A": prices(100, 100, 100)},
+            Strategy({"A": 1}, cost_bps=100),
+        )
+        series = book["series"]
+        expected = D(100) / 101 - 1
+        self.assertAlmostEqual(
+            D(calendar_year_return(series, 2026)["nominal"]), expected
+        )
+        self.assertAlmostEqual(D(drawdown_stats(series)["max_drawdown"]), expected)
+        self.assertAlmostEqual(D(book["metrics"]["max_drawdown"]), expected)
+        self.assertLess(D(compute_risk_metrics(series)["cagr"]), 0)
+
+    def test_real_drawdown_ignores_withdrawal(self):
+        from alpholio.backtest.engine import apply_real_terms
+
+        book = simulate(
+            [flow(1, 100), flow(2, -90)], {"A": prices(100, 100)}, Strategy({"A": 1})
+        )
+        _, metrics = apply_real_terms(
+            book["series"], book["metrics"], book["investor"], "0"
+        )
+        self.assertEqual(metrics["real_max_drawdown"], "0")
+        self.assertEqual(metrics["real_profit"], "0")
+
+    def test_each_contribution_has_its_own_purchasing_power_date(self):
+        from alpholio.backtest.engine import apply_real_terms
+
+        end = date(2027, 1, 1)
+        investor = [(day(1), -100), (end, -110), (end, 210)]
+        _, metrics = apply_real_terms(
+            [], {"terminal_value": "210"}, investor, "0.10", as_of=end
+        )
+        self.assertEqual(metrics["real_net_contributions"], "200")
+        self.assertAlmostEqual(D(metrics["real_profit"]), D(210) / D("1.1") - 200)

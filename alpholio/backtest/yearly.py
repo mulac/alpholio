@@ -92,6 +92,14 @@ def _index_points(series, *, real=False, snapshot=None, as_of=None):
     return points
 
 
+def _opening_level(first):
+    """First-day costs occur between the opening unit and its first close."""
+    _, level, point = first
+    if "opening_index" in point and _dec(point.get("index")):
+        return level * _dec(point["opening_index"]) / _dec(point["index"])
+    return level
+
+
 def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None):
     """TWR return for a calendar year. Uses the prior year-end index when present."""
     points = _index_points(series, real=real, snapshot=snapshot, as_of=as_of)
@@ -103,6 +111,8 @@ def calendar_year_return(series, year, *, real=False, snapshot=None, as_of=None)
                     start_date=None, end_date=None)
     prior = [item for item in points if item[0] < date(year, 1, 1)]
     start_day, start_level, _ = prior[-1] if prior else in_year[0]
+    if not prior:
+        start_level = _opening_level(in_year[0])
     end_day, end_level, _ = in_year[-1]
     if start_level is None or start_level <= 0:
         change = None
@@ -132,7 +142,7 @@ def drawdown_stats(series, *, real=False, snapshot=None, as_of=None):
     if not points:
         return dict(max_drawdown=None, peak_date=None, trough_date=None,
                     recovery_date=None, recovery_days=None, recovered=False, underwater=[])
-    peak = points[0][1]
+    peak = _opening_level(points[0])
     peak_date = points[0][0]
     worst = ZERO
     worst_peak_date = peak_date

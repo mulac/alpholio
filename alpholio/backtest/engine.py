@@ -10,8 +10,6 @@ from alpholio.backtest.metrics import (
     deflate_amount,
     max_drawdown,
     parse_cpi,
-    cpih_real_xirr,
-    real_xirr,
     xirr,
 )
 from alpholio.macro import (
@@ -337,7 +335,8 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
 
         terminal = _mark(holdings, cash, prices, days[-1])
         investor.append((days[-1], terminal))
-        index = [Decimal(point["index"]) for point in navs] or [Decimal(1)]
+        navs[0]["opening_index"] = "1"
+        index = [Decimal(1), *(Decimal(point["index"]) for point in navs)]
         unapplied = [item for item in eligible_funding_flows(eligible, as_of=requested)
                      if item["day"] > last_price_day]
         unapplied_gbp = sum((funding_delta(item) for item in unapplied), ZERO)
@@ -359,7 +358,7 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
             net_contributions=number(contributed),
             xirr=None if (rate := xirr(investor)) is None else number(rate),
             twr=number(level - 1),
-            max_drawdown=number(max_drawdown(index or [Decimal(1)])),
+            max_drawdown=number(max_drawdown(index)),
             nav_drawdown=number(max_drawdown(peak_index or [ZERO])),
             unapplied_after_price_end_gbp=number(unapplied_gbp),
             unapplied_flow_count=len(unapplied),
@@ -501,124 +500,60 @@ def _use_cpih(cpi):
     return cpi in (None, "", "cpih", "CPIH")
 
 
-def _dec_amount(value):
-    return value if isinstance(value, Decimal) else Decimal(str(value))
-
-
 def apply_real_terms(series, metrics, investor, cpi, *, snapshot=None, as_of=None):
-    """Attach real-terms metrics beside the nominal ones.
-
-    Official CPIH restates amounts in as-of purchasing power. An explicit CPI
-    assumption keeps the older constant-rate deflator for compatibility.
-    """
-    snapshot = snapshot or (None if not _use_cpih(cpi) else load_macro())
-    use_cpih = snapshot is not None and _use_cpih(cpi)
-    if not use_cpih:
+    """Restate each movement on its own economic date, including withdrawals."""
+    use_cpih = _use_cpih(cpi)
+    end = as_of or (date.fromisoformat(series[-1]["date"]) if series else date.today())
+    origin = min((day for day, _ in investor), default=end)
+    if use_cpih:
+        snapshot = snapshot or load_macro()
+    else:
         cpi = parse_cpi(cpi)
-    if not series:
-        real_metrics = dict(metrics, real_xirr=None, real_terminal_value=None)
-        as_of_day = as_of or date.today()
-        terminal_day = as_of_day
-        if investor:
-            terminal_candidates = [day for day, amount in investor if _dec_amount(amount) > 0]
-            if terminal_candidates:
-                terminal_day = max(terminal_candidates)
+
+    def restate(value, day):
         if use_cpih:
-            real_metrics["inflation_as_of"] = snapshot["inflation_as_of"]
-            if metrics.get("terminal_value") is not None:
-                real_metrics["real_terminal_value"] = number(
-                    inflate_to(metrics["terminal_value"], terminal_day, as_of_day, snapshot)
-                )
-            contributed = ZERO
-            for day, amount in (investor or [])[:-1]:
-                amount = Decimal(str(amount))
-                if amount < 0:
-                    contributed += inflate_to(-amount, day, as_of_day, snapshot)
-                else:
-                    contributed -= inflate_to(amount, day, as_of_day, snapshot)
-            if not investor and metrics.get("net_contributions") is not None:
-                contributed = Decimal(str(metrics["net_contributions"]))
-            real_metrics["real_net_contributions"] = number(contributed)
-            rate = cpih_real_xirr(investor or [], snapshot)
-            real_metrics["real_xirr"] = None if rate is None else number(rate)
-            if real_metrics.get("real_terminal_value") is not None:
-                real_metrics["real_profit"] = number(
-                    Decimal(real_metrics["real_terminal_value"]) - contributed
-                )
-                real_metrics["real_net_profit"] = real_metrics["real_profit"]
-        else:
-            real_metrics["cpi"] = number(cpi)
-            rate = real_xirr(investor or [], cpi)
-            real_metrics["real_xirr"] = None if rate is None else number(rate)
-            if metrics.get("terminal_value") is not None:
-                origin = min((day for day, _ in investor), default=as_of_day)
-                real_metrics["real_terminal_value"] = number(
-                    deflate_amount(metrics["terminal_value"], origin, terminal_day, cpi)
-                )
-        return series, real_metrics
-    origin = date.fromisoformat(series[0]["date"])
-    terminal_day = date.fromisoformat(series[-1]["date"])
-    as_of_day = as_of or terminal_day
+            return inflate_to(value, day, end, snapshot)
+        return deflate_amount(value, origin, day, cpi)
+
+    movements = [(day, restate(amount, day)) for day, amount in investor]
+    funding = movements[:-1]  # final flow is liquidation, even when zero
     real_series = []
     real_index = []
+    contributed = ZERO
+    cursor = 0
     for point in series:
         day = date.fromisoformat(point["date"])
         item = dict(point)
-        for key in ("nav", "benchmark_nav", "contributions", "cash"):
-            if item.get(key) is None:
-                continue
-            if use_cpih:
-                item["real_" + key] = number(inflate_to(item[key], day, as_of_day, snapshot))
-            else:
-                item["real_" + key] = number(deflate_amount(item[key], origin, day, cpi))
-        if item.get("real_nav") is not None:
-            real_index.append(Decimal(item["real_nav"]))
+        for key in ("nav", "benchmark_nav", "cash"):
+            if item.get(key) is not None:
+                item["real_" + key] = number(restate(item[key], day))
+        while cursor < len(funding) and funding[cursor][0] <= day:
+            contributed -= funding[cursor][1]
+            cursor += 1
+        item["real_contributions"] = number(contributed)
+        if "opening_index" in item:
+            real_index.append(restate(item["opening_index"], day))
+        if "index" in item:
+            real_index.append(restate(item["index"], day))
         real_series.append(item)
-    real_metrics = dict(metrics)
-    if metrics.get("terminal_value") is not None:
-        if use_cpih:
-            real_metrics["real_terminal_value"] = number(
-                inflate_to(metrics["terminal_value"], terminal_day, as_of_day, snapshot)
-            )
-        else:
-            real_metrics["real_terminal_value"] = number(
-                deflate_amount(metrics["terminal_value"], origin, terminal_day, cpi)
-            )
+
+    rate = xirr(movements)
+    result = dict(metrics, real_xirr=number(rate), real_terminal_value=None)
+    if movements:
+        terminal = movements[-1][1]
+        contributed = -sum((amount for _, amount in funding), ZERO)
+        result.update(real_terminal_value=number(terminal),
+                      real_net_contributions=number(contributed),
+                      real_profit=number(terminal - contributed),
+                      real_net_profit=number(terminal - contributed))
     if use_cpih:
-        contributed = ZERO
-        for day, amount in (investor or [])[:-1]:
-            if amount < 0:
-                contributed += inflate_to(-amount, day, as_of_day, snapshot)
-            else:
-                contributed -= inflate_to(amount, day, as_of_day, snapshot)
-        if metrics.get("net_contributions") is not None and not investor:
-            contributed = inflate_to(metrics["net_contributions"], origin, as_of_day, snapshot)
-        real_metrics["real_net_contributions"] = number(contributed)
-        real_metrics["real_profit"] = number(
-            Decimal(real_metrics["real_terminal_value"] or 0) - contributed
-        )
-        real_metrics["real_net_profit"] = real_metrics["real_profit"]
-        rate = cpih_real_xirr(investor or [], snapshot)
-        realised = realised_cpi(snapshot, origin, as_of_day)
-        real_metrics["cpi"] = None if realised is None else number(realised)
-        real_metrics["inflation_as_of"] = snapshot["inflation_as_of"]
-        real_metrics["inflation_index"] = "CPIH"
+        result.update(inflation_as_of=snapshot["inflation_as_of"], inflation_index="CPIH",
+                      cpi=number(realised_cpi(snapshot, origin, end)))
     else:
-        rate = real_xirr(investor or [], cpi)
-        real_metrics["cpi"] = number(cpi)
-        if metrics.get("net_contributions") is not None:
-            real_metrics["real_net_contributions"] = number(
-                deflate_amount(metrics["net_contributions"], origin, terminal_day, cpi)
-            )
-            real_metrics["real_profit"] = number(
-                Decimal(real_metrics["real_terminal_value"] or 0)
-                - Decimal(real_metrics["real_net_contributions"])
-            )
-            real_metrics["real_net_profit"] = real_metrics["real_profit"]
-    real_metrics["real_xirr"] = None if rate is None else number(rate)
+        result["cpi"] = number(cpi)
     if real_index:
-        real_metrics["real_max_drawdown"] = number(max_drawdown(real_index))
-    return real_series, real_metrics
+        result["real_max_drawdown"] = number(max_drawdown(real_index))
+    return real_series, result
 
 
 def attach_real_book(book, cpi, *, snapshot=None, as_of=None):
@@ -634,7 +569,7 @@ def attach_real_book(book, cpi, *, snapshot=None, as_of=None):
 
 
 def _with_drawdown(series):
-    peak = None
+    peak = Decimal(series[0]["opening_index"]) if series and "opening_index" in series[0] else None
     out = []
     for point in series:
         level = Decimal(point.get("index") or point["nav"])
@@ -902,22 +837,6 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         right["series"], right["metrics"], right.get("investor") or [], cpi,
         snapshot=macro_snapshot, as_of=valuation_day,
     )
-    # Keep benchmark real NAV on the combined series used by the dashboard.
-    origin = date.fromisoformat(series[0]["date"]) if series else None
-    as_of_day = valuation_day
-    if origin is not None:
-        for point in left_series:
-            day = date.fromisoformat(point["date"])
-            if point.get("benchmark_nav") is None:
-                continue
-            if macro_snapshot is not None and use_cpih:
-                point["real_benchmark_nav"] = number(
-                    inflate_to(point["benchmark_nav"], day, as_of_day, macro_snapshot)
-                )
-            else:
-                point["real_benchmark_nav"] = number(
-                    deflate_amount(point["benchmark_nav"], origin, day, parse_cpi(cpi))
-                )
     if not use_cpih:
         cpi = parse_cpi(cpi)
     elif left_metrics.get("cpi") is not None:
