@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections import OrderedDict
@@ -121,26 +122,21 @@ def file_stamp(path):
 
 
 def ledger_fingerprint(db):
-    """Cheap identity for the current ledger contents."""
-    events = db.execute(
-        "SELECT count(*), coalesce(max(rowid), 0), coalesce(max(occurred_at), '') FROM events"
-    ).fetchone()
-    details = (0, 0, 0)
-    try:
-        details = db.execute(
-            "SELECT count(*), coalesce(sum(excluded), 0), coalesce(sum(internal_transfer), 0) "
-            "FROM event_details"
-        ).fetchone()
-    except Exception:
-        pass
-    snapshots = (0, "")
-    try:
-        snapshots = db.execute(
-            "SELECT count(*), coalesce(max(observed_at), '') FROM snapshots"
-        ).fetchone()
-    except Exception:
-        pass
-    return tuple(events) + tuple(details) + tuple(snapshots)
+    """Fingerprint the economic fields used in a comparison, within its read transaction."""
+    digest = hashlib.sha256()
+    for query in (
+        "SELECT id, provider, label FROM accounts ORDER BY id",
+        """SELECT e.account, e.external_id, e.kind, e.occurred_at, e.amount, e.currency,
+                  d.flow_type, d.status, d.fx_to_base, d.fx_target, d.excluded, d.exclude_locked,
+                  d.transfer_pair_id, d.internal_transfer, d.category, d.description
+           FROM events e LEFT JOIN event_details d USING(account, external_id)
+           ORDER BY e.account, e.external_id""",
+        """SELECT account, observed_at, currency, total, cash, investments
+           FROM snapshots ORDER BY account, observed_at""",
+    ):
+        for row in db.execute(query):
+            digest.update(repr(tuple(row)).encode())
+    return digest.digest()
 
 
 def price_fingerprint(db=None, *, csv_path=None, cache_path=None):
