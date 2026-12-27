@@ -2,7 +2,7 @@ import unittest
 from datetime import date
 from decimal import Decimal as D
 from types import SimpleNamespace
-from alpholio.backtest.engine import Strategy, simulate, compare_strategies
+from alpholio.backtest.engine import Strategy, simulate, compare_strategies, run
 from alpholio.core.models import Batch, Event
 from alpholio.database import connect
 from alpholio.portfolio.management import sync
@@ -93,3 +93,32 @@ class ReplayCalendarTests(unittest.TestCase):
         self.assertEqual(book["series"][0]["date"], day(3).isoformat())
         self.assertEqual(book["holdings"]["B"], "0.25")
         self.assertEqual(book["investor"][0], (day(2), D(-100)))
+
+    def test_future_unconverted_funding_does_not_change_today(self):
+        save(self.db, events=[event(1, 100, "deposit")])
+        quotes = {"A": prices(100, 110, 120), "B": prices(100, 100, 99)}
+
+        def report():
+            return run(
+                self.db, quotes, weights={"A": 1}, benchmark="B", as_of=day(2), cpi="0"
+            ).as_dict()
+
+        before = report()
+        save(
+            self.db,
+            events=[event(3, 20, "deposit").model_copy(update={"currency": "USD"})],
+        )
+        self.assertEqual(report(), before)
+        compared = compare_strategies(
+            self.db, quotes, ["A", "B"], as_of=day(2), cpi="0"
+        )
+        self.assertEqual(before["valuation"], compared["valuation"])
+        self.assertEqual(before["cash_flows"], compared["cash_flows"])
+        self.assertEqual(before["valuation"]["prices"]["A"]["last_close"], "2026-01-02")
+        with self.assertRaisesRegex(ValueError, "USD"):
+            compare_strategies(self.db, quotes, ["A", "B"], as_of=day(3))
+
+    def test_missing_calendar_identifies_instruments_and_range(self):
+        save(self.db, events=[event(1, 100, "deposit")])
+        with self.assertRaisesRegex(ValueError, "B.*2026-01-01.*2026-01-02"):
+            compare_strategies(self.db, {"A": prices(100)}, ["A", "B"], as_of=day(2))
