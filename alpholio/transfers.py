@@ -50,9 +50,8 @@ __all__ = [
     "TransferError",
     "UK_BANK_HOLIDAYS",
     "WINDOW_DAYS",
-    "annotate_ledger",
+    "reconcile_transfers",
     "detect_transfers",
-    "ensure_cashflow_ids",
     "is_pot_movement",
     "ledger_flow_from_row",
     "match_pairs",
@@ -799,7 +798,7 @@ def _parse_occurred_at(value: str | datetime) -> datetime:
     return datetime.fromisoformat(value)
 
 
-def _coerce_boundary(boundary: Boundary | str) -> Boundary:
+def coerce_boundary(boundary: Boundary | str) -> Boundary:
     if isinstance(boundary, Boundary):
         return boundary
     try:
@@ -846,11 +845,6 @@ def ledger_flow_from_row(row: Mapping[str, object], *, flow_id: str | None = Non
     )
 
 
-def ensure_cashflow_ids(db):
-    db.execute("""
-        INSERT OR IGNORE INTO cashflow_ids(account, external_id)
-        SELECT e.account, e.external_id FROM events e
-    """)
 
 
 def _legacy_pair_id(outflow: Mapping[str, object], inflow: Mapping[str, object]) -> str:
@@ -876,14 +870,12 @@ def match_pairs(
     cfg = config or MatchConfig(max_lag_business_days=window_days)
     row_by_id: dict[str, Mapping[str, object]] = {}
     ledger_flows: list[LedgerFlow] = []
-    for idx, flow in enumerate(flows):
-        if flow.get("transfer_pair_id"):
-            continue
+    for flow in flows:
         if _dec(flow.get("amount_base")) is None and _dec(flow.get("amount")) is None:
             continue
-        key = f"row:{idx}"
-        row_by_id[key] = flow
-        ledger_flows.append(ledger_flow_from_row(flow, flow_id=key))
+        leg = ledger_flow_from_row(flow)
+        row_by_id[leg.id] = flow
+        ledger_flows.append(leg)
 
     result = deduplicate(ledger_flows, overrides=overrides, config=cfg)
     pairs = []
@@ -907,113 +899,73 @@ def match_pairs(
     return pairs
 
 
-def _default_exclusions(
-    outflow: Mapping[str, object],
-    inflow: Mapping[str, object],
-    boundary: Boundary,
-) -> tuple[int, int]:
-    """Return (outflow_exclude, inflow_exclude) for a matched pair under boundary."""
-    if boundary is Boundary.CONSOLIDATED:
-        return (1, 1)
-    out_prov = str(outflow.get("provider") or "")
-    in_prov = str(inflow.get("provider") or "")
-    if out_prov in BANK_PROVIDERS and in_prov in BROKER_PROVIDERS:
-        return (1, 0)
-    if out_prov in BROKER_PROVIDERS and in_prov in BANK_PROVIDERS:
-        return (0, 1)
-    return (1, 0)
+def transfer_excluded(provider: str, boundary: Boundary) -> bool:
+    return boundary is Boundary.CONSOLIDATED or provider not in BROKER_PROVIDERS
 
 
-def detect_transfers(
-    db,
-    *,
-    window_days: int | None = None,
-    boundary: Boundary | str = Boundary.BROKERS_ONLY,
-    overrides: Overrides | None = None,
-    config: MatchConfig | None = None,
-):
-    """Persist verified internal-transfer pairs. Existing user exclude toggles stay locked.
+def _decisions(db, overrides):
+    """An explicit Overrides replaces the decision set. Sync reuses it."""
+    if overrides is not None:
+        db.execute("DELETE FROM transfer_decisions")
+        rows = [(action, pair.left, pair.right, pair.note)
+                for action in ("forced", "forbidden")
+                for pair in getattr(overrides, action)]
+        rows.extend(("external", key, key, None) for key in overrides.locked_external)
+        db.executemany("INSERT INTO transfer_decisions VALUES(?,?,?,?)", rows)
+    pairs = {"forced": [], "forbidden": []}
+    external = set()
+    for action, left, right, note in db.execute(
+        "SELECT * FROM transfer_decisions ORDER BY first_id, second_id"
+    ):
+        if action == "external":
+            external.add(str(left))
+        else:
+            pairs[action].append(PairOverride(str(left), str(right), note))
+    return Overrides(tuple(pairs["forced"]), tuple(pairs["forbidden"]), frozenset(external))
 
-    Only exact_match (and explicit manual_match) pairs are persisted automatically;
-    probable_match pairs are counted in review_pairs for explicit user confirmation.
-    """
+
+def reconcile_transfers(db, *, window_days=None, boundary=Boundary.BROKERS_ONLY,
+                        overrides=None, config=None):
+    """Recompute from posted evidence inside the caller's write transaction."""
     from alpholio.ledger import cash_flows
 
-    boundary_enum = _coerce_boundary(boundary)
-    cfg = config or MatchConfig(
-        max_lag_business_days=(
-            DEFAULT_MAX_LAG_BUSINESS_DAYS if window_days is None else window_days
+    boundary = coerce_boundary(boundary)
+    cfg = config or MatchConfig(max_lag_business_days=(
+        DEFAULT_MAX_LAG_BUSINESS_DAYS if window_days is None else window_days
+    ))
+    flows = cash_flows(db, annotate=False, posted_only=False)
+    pairs = match_pairs((f for f in flows if f["status"] == "posted"),
+                        overrides=_decisions(db, overrides), config=cfg)
+    applied = [p for p in pairs if p["applied"]]
+    by_id = {p[leg]["id"]: p["transfer_pair_id"]
+             for p in applied for leg in ("outflow", "inflow")}
+    updates = []
+    for row in flows:
+        pair = by_id.get(row["id"])
+        internal = bool(pair or row["flow_type"] == "internal_transfer"
+                        or row["kind"] == "pot_transfer" or row["scheme"] == "uk_pot")
+        excluded = row["excluded"]
+        if not row["exclude_locked"]:
+            if pair:
+                excluded = transfer_excluded(row["provider"], boundary)
+            elif internal or row["transfer_pair_id"]:
+                excluded = internal
+        if (pair, internal, excluded) != (
+            row["transfer_pair_id"], row["internal_transfer"], row["excluded"]
+        ):
+            updates.append((pair, internal, excluded, row["id"]))
+    db.executemany("""
+        UPDATE event_details SET transfer_pair_id=?, internal_transfer=?, excluded=?
+        WHERE (account, external_id) = (
+            SELECT account, external_id FROM cashflow_ids WHERE id=?
         )
-    )
-    ensure_cashflow_ids(db)
-    flows = cash_flows(db, annotate=False)
-    all_pairs = match_pairs(flows, overrides=overrides, config=cfg)
-    applied_pairs = [p for p in all_pairs if p["applied"]]
-    review_pairs = [p for p in all_pairs if not p["applied"]]
-    updated = 0
+    """, updates)
+    return dict(ok=True, pairs=len(applied), review_pairs=len(pairs) - len(applied),
+                updated=len(updates), window_days=cfg.max_lag_business_days,
+                boundary=boundary.value)
+
+
+def detect_transfers(db, **options):
+    """Explicit reconciliation. Report total applied pairs and changed legs separately."""
     with db:
-        for pair in applied_pairs:
-            pair_id = pair["transfer_pair_id"]
-            out_excl, in_excl = _default_exclusions(
-                pair["outflow"], pair["inflow"], boundary_enum
-            )
-            for side, default_exclude in (
-                (pair["outflow"], out_excl),
-                (pair["inflow"], in_excl),
-            ):
-                account = db.execute(
-                    "SELECT id FROM accounts WHERE provider=? AND label=?",
-                    (side["provider"], side["label"]),
-                ).fetchone()
-                if not account:
-                    continue
-                identity = (account[0], side["external_id"])
-                row = db.execute(
-                    "SELECT excluded, exclude_locked, transfer_pair_id FROM event_details "
-                    "WHERE account=? AND external_id=?",
-                    identity,
-                ).fetchone()
-                if row is None:
-                    db.execute(
-                        "INSERT INTO event_details(account,external_id,status,excluded,"
-                        "transfer_pair_id,internal_transfer,exclude_locked) "
-                        "VALUES(?,?,?,?,?,?,?)",
-                        (*identity, "posted", default_exclude, pair_id, 1, 0),
-                    )
-                    updated += 1
-                    continue
-                excluded, locked, existing_pair = row
-                if existing_pair:
-                    continue
-                next_excluded = excluded if locked else default_exclude
-                db.execute(
-                    "UPDATE event_details SET internal_transfer=1, transfer_pair_id=?, "
-                    "excluded=? WHERE account=? AND external_id=?",
-                    (pair_id, next_excluded, *identity),
-                )
-                updated += 1
-        # Honour explicit flags already stored on the row.
-        db.execute(
-            "UPDATE event_details SET internal_transfer=1 "
-            "WHERE flow_type='internal_transfer' OR internal_transfer=1"
-        )
-        db.execute(
-            "UPDATE event_details SET excluded=1 "
-            "WHERE excluded=0 AND exclude_locked=0 AND flow_type='internal_transfer' "
-            "AND internal_transfer=1 AND transfer_pair_id IS NULL"
-        )
-    return dict(
-        ok=True,
-        pairs=len(applied_pairs),
-        review_pairs=len(review_pairs),
-        updated=updated,
-        window_days=cfg.max_lag_business_days,
-        boundary=boundary_enum.value,
-    )
-
-
-def annotate_ledger(db, *, boundary: Boundary | str = Boundary.BROKERS_ONLY):
-    """Ensure ids exist and unmatched opposite flows are paired."""
-    ensure_cashflow_ids(db)
-    detect_transfers(db, boundary=boundary)
-    return True
+        return reconcile_transfers(db, **options)

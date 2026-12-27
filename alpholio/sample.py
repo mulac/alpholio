@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from alpholio.core.models import Batch, Event, Position, Snapshot
 from alpholio.database import connect
 from alpholio.portfolio.management import sync
-from alpholio.transfers import annotate_ledger
 
 LONDON = ZoneInfo("Europe/London")
 # Align with the bundled offline fixture calendar so sample backtests price every contribution.
@@ -192,7 +191,6 @@ def build_sample_db():
     _ingest(db, "monzo", "default", "sample-monzo", _events_monzo(), _snapshot(
         "2144.18", "2144.18", "0", (), observed,
     ))
-    annotate_ledger(db)
     return db
 
 

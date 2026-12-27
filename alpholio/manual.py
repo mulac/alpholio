@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from alpholio.core.models import Batch, Event
 from alpholio.database import number
 from alpholio.portfolio.management import sync
-from alpholio.transfers import annotate_ledger, ensure_cashflow_ids
+from alpholio.transfers import reconcile_transfers
 
 LONDON = ZoneInfo("Europe/London")
 MANUAL_PROVIDER = "manual"
@@ -131,14 +131,12 @@ def add_cashflow(db, payload):
             "WHERE account=? AND external_id=?",
             (note, kind, account, external_id),
         )
-        ensure_cashflow_ids(db)
-    annotate_ledger(db)
     flow_id = db.execute(
         "SELECT id FROM cashflow_ids WHERE account=? AND external_id=?",
         (account, external_id),
     ).fetchone()[0]
     from alpholio.ledger import cash_flows
-    rows = [row for row in cash_flows(db, annotate=False) if row.get("id") == flow_id]
+    rows = [row for row in cash_flows(db) if row.get("id") == flow_id]
     return dict(ok=True, cash_flow=rows[0] if rows else dict(id=flow_id), id=flow_id)
 
 
@@ -187,7 +185,7 @@ def patch_cashflow(db, flow_id, payload):
                 (kind, current["account"], current["external_id"]),
             )
     from alpholio.ledger import cash_flows
-    rows = [row for row in cash_flows(db, annotate=False) if row.get("id") == current["id"]]
+    rows = [row for row in cash_flows(db) if row.get("id") == current["id"]]
     return dict(ok=True, cash_flow=rows[0] if rows else current)
 
 
@@ -211,5 +209,5 @@ def delete_cashflow(db, flow_id):
                    (current["account"], current["external_id"]))
         db.execute("DELETE FROM events WHERE account=? AND external_id=?",
                    (current["account"], current["external_id"]))
-    annotate_ledger(db)
+        reconcile_transfers(db)
     return dict(ok=True, deleted=current["id"])
