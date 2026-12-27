@@ -216,7 +216,7 @@ class FscsTests(unittest.TestCase):
             inst("A2", institution="Bank A", kind="notice_cash", balance="40000"),
             inst("B1", institution="Bank B", balance="10000"),
         ]
-        exposures = audit_fscs_protection(items)
+        exposures = audit_fscs_protection(items, fscs_limit_gbp=D("85000"))
         self.assertEqual([e.institution for e in exposures], ["Bank A", "Bank B"])
         a, b = exposures
         self.assertEqual(a.total_cash_gbp, D("100000"))
@@ -230,7 +230,7 @@ class FscsTests(unittest.TestCase):
             [inst(balance="160000")], fscs_limit_gbp=JOINT_FSCS_LIMIT_GBP
         )
         self.assertEqual(exposures[0].protected_gbp, D("160000"))
-        self.assertEqual(exposures[0].limit_gbp, D("170000"))
+        self.assertEqual(exposures[0].limit_gbp, D("240000"))
 
     def test_temporary_high_balance_limit(self) -> None:
         exposures = audit_fscs_protection(
@@ -419,6 +419,22 @@ class LadderReportTests(unittest.TestCase):
         self.assertEqual(report.buckets[-1].max_settlement_days, 120)
         self.assertEqual(report.buckets[-1].instruments, ("Long",))
 
+    def test_delayed_cash_cannot_cover_first_bill(self):
+        for days, months in [(28, 12), (29, 0), (365, 0)]:
+            r = build_liquidity_ladder(
+                [inst(balance="12000", days=days)],
+                as_of_date=date(2026, 1, 31),
+                monthly_essential_spend_gbp=D(1000),
+            )
+            self.assertEqual(r.emergency_months_covered, months)
+            self.assertEqual(r.balance_months, 12)
+
+    def test_fscs_effective_date(self):
+        items = [inst(balance="130000")]
+        for day, excess in [(date(2025, 11, 30), 45000), (date(2025, 12, 1), 10000)]:
+            r = build_liquidity_ladder(items, as_of_date=day)
+            self.assertEqual(r.total_unprotected_cash_gbp, excess)
+
     def test_emergency_months(self) -> None:
         report = build_liquidity_ladder(
             self.portfolio(),
@@ -448,8 +464,8 @@ class LadderReportTests(unittest.TestCase):
                 obligation("Fees", date(2026, 6, 15), "5000"),
             ],
         )
-        self.assertEqual(report.total_unprotected_cash_gbp, D("15000"))
-        self.assertEqual(report.fscs_exposures[0].unprotected_gbp, D("15000"))
+        self.assertEqual(report.total_unprotected_cash_gbp, D("0"))
+        self.assertEqual(report.fscs_exposures[0].unprotected_gbp, D("0"))
         self.assertEqual(
             [c.label for c in report.obligation_coverages], ["Fees", "Deposit"]
         )

@@ -62,12 +62,14 @@ Report
 * cash_drag_vs_benchmark_gbp = sum over instruments of
   balance x (benchmark_rate_pct - gross_yield_pct) / 100. Positive means the
   ladder earns less than the benchmark; negative means it earns more.
-* emergency_months_covered = total liquid balance / monthly essential spend,
-  or None when no spend is given.
+* Emergency runway considers monthly bills in arrears, starting one calendar
+  month after the valuation date, independently of the listed obligations.
+  It ends at the first shortfall. balance_months is the unconstrained ratio.
 """
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -98,9 +100,19 @@ SAVINGS_INCOME_TYPES: frozenset[str] = frozenset(
 )
 PRIORITY_RANK: dict[str, int] = {name: rank for rank, name in enumerate(PRIORITIES)}
 
-DEFAULT_FSCS_LIMIT_GBP = Decimal("85000")
-JOINT_FSCS_LIMIT_GBP = Decimal("170000")
-TEMPORARY_HIGH_BALANCE_LIMIT_GBP = Decimal("1000000")
+# https://www.fscs.org.uk/what-we-cover/banks-building-societies/
+DEFAULT_FSCS_LIMIT_GBP = Decimal("120000")
+JOINT_FSCS_LIMIT_GBP = 2 * DEFAULT_FSCS_LIMIT_GBP
+TEMPORARY_HIGH_BALANCE_LIMIT_GBP = Decimal("1400000")
+
+
+def deposit_limit(day: date) -> Decimal:
+    if day >= date(2025, 12, 1):
+        return DEFAULT_FSCS_LIMIT_GBP
+    if day >= date(2017, 1, 30):
+        return Decimal("85000")
+    raise LiquidityLadderInputError("Specify a protection limit before 30 January 2017")
+
 
 # (tier label, lower bound inclusive, upper bound inclusive or None)
 LADDER_TIERS: tuple[tuple[str, int, int | None], ...] = (
@@ -286,6 +298,7 @@ class LiquidityLadderReport:
     annual_net_income_gbp: Decimal
     cash_drag_vs_benchmark_gbp: Decimal
     emergency_months_covered: Decimal | None
+    balance_months: Decimal | None
     buckets: tuple[LadderBucket, ...]
     fscs_exposures: tuple[FscsExposure, ...]
     total_unprotected_cash_gbp: Decimal
@@ -408,8 +421,8 @@ def audit_fscs_protection(
 ) -> tuple[FscsExposure, ...]:
     """Group bank deposits by institution and flag amounts above the FSCS limit.
 
-    Pass fscs_limit_gbp=JOINT_FSCS_LIMIT_GBP for joint accounts. When
-    temporary_high_balance_limit_gbp is given (normally 1,000,000), it
+    The standalone default is the current individual limit. When a verified
+    temporary_high_balance_limit_gbp is given for eligible deposits, it
     replaces the limit, covering temporary high balances. Results are sorted
     by institution.
     """
@@ -444,7 +457,22 @@ def audit_fscs_protection(
 
 
 def _available_on(item: LiquidityInstrument, as_of: date) -> date:
-    return _add_days(as_of, item.settlement_days, "settlement_days")
+    settled = _add_days(as_of, item.settlement_days, "settlement_days")
+    return max(settled, item.maturity_date or as_of)
+
+
+def _runway(items, as_of, spend):
+    """A balance arriving after the first missed bill cannot fund that bill."""
+    available = ZERO
+    for item in sorted(items, key=lambda i: _available_on(i, as_of)):
+        arrival = _available_on(item, as_of)
+        months = (arrival.year - as_of.year) * 12 + arrival.month - as_of.month
+        due_day = min(as_of.day, monthrange(arrival.year, arrival.month)[1])
+        bills_before = max(0, months - int(arrival.day <= due_day))
+        if available < spend * bills_before:
+            break
+        available += item.balance_gbp
+    return available / spend
 
 
 def match_obligations(
@@ -475,9 +503,7 @@ def match_obligations(
             eligible = [
                 i
                 for i, item in enumerate(items)
-                if remaining[i] > ZERO
-                and available[i] <= need.due_date
-                and (item.maturity_date is None or item.maturity_date <= need.due_date)
+                if remaining[i] > ZERO and available[i] <= need.due_date
             ]
             eligible.sort(
                 key=lambda i: (
@@ -531,7 +557,7 @@ def build_liquidity_ladder(
     monthly_essential_spend_gbp: Decimal | None = None,
     benchmark_rate_pct: Decimal = Decimal("4.50"),
     income_tax_rate_pct: Decimal = Decimal("45"),
-    fscs_limit_gbp: Decimal = DEFAULT_FSCS_LIMIT_GBP,
+    fscs_limit_gbp: Decimal | None = None,
     personal_savings_allowance_gbp: Decimal = Decimal("0"),
 ) -> LiquidityLadderReport:
     """Build the liquidity ladder, FSCS audit and obligation coverage report.
@@ -544,7 +570,11 @@ def build_liquidity_ladder(
     as_of = _date(as_of_date, "as_of_date")
     benchmark = _decimal(benchmark_rate_pct, "benchmark_rate_pct")
     tax_rate = _tax_rate(income_tax_rate_pct)
-    limit = _money(fscs_limit_gbp, "fscs_limit_gbp")
+    limit = (
+        deposit_limit(as_of)
+        if fscs_limit_gbp is None
+        else _money(fscs_limit_gbp, "fscs_limit_gbp")
+    )
     psa = _money(personal_savings_allowance_gbp, "personal_savings_allowance_gbp")
     spend: Decimal | None = None
     if monthly_essential_spend_gbp is not None:
@@ -640,7 +670,10 @@ def build_liquidity_ladder(
         annual_gross_income_gbp=gross_income,
         annual_net_income_gbp=net_income,
         cash_drag_vs_benchmark_gbp=drag,
-        emergency_months_covered=months,
+        emergency_months_covered=None
+        if spend is None
+        else _runway(items, as_of, spend),
+        balance_months=months,
         buckets=tuple(buckets),
         fscs_exposures=exposures,
         total_unprotected_cash_gbp=unprotected,
