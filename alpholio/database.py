@@ -62,13 +62,16 @@ CREATE TABLE IF NOT EXISTS balance_parts(
 );
 CREATE TABLE IF NOT EXISTS event_details(
     account INTEGER, external_id TEXT, status TEXT NOT NULL, description TEXT,
-    category TEXT, fx_to_base TEXT, flow_type TEXT,
+    category TEXT, fx_to_base TEXT, fx_target TEXT, flow_type TEXT,
     excluded INTEGER NOT NULL DEFAULT 0,
     transfer_pair_id TEXT,
     internal_transfer INTEGER NOT NULL DEFAULT 0,
     manual INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     exclude_locked INTEGER NOT NULL DEFAULT 0,
+    scheme TEXT,
+    counterparty TEXT,
+    reference TEXT,
     PRIMARY KEY(account,external_id),
     FOREIGN KEY(account,external_id) REFERENCES events(account,external_id)
 );
@@ -79,11 +82,6 @@ CREATE TABLE IF NOT EXISTS cashflow_ids(
     UNIQUE(account, external_id),
     FOREIGN KEY(account, external_id) REFERENCES events(account, external_id)
 );
-CREATE VIEW IF NOT EXISTS posted_events AS
-    SELECT a.provider, a.label, e.*, d.description, d.category, d.fx_to_base
-    FROM events e JOIN accounts a ON a.id=e.account
-    LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
-    WHERE coalesce(d.status,'posted')='posted';
 CREATE VIEW IF NOT EXISTS current_balances AS
     SELECT a.provider, a.label, s.* FROM snapshots s JOIN accounts a ON a.id=s.account
     WHERE s.observed_at=(SELECT MAX(observed_at) FROM snapshots WHERE account=s.account);
@@ -144,6 +142,16 @@ def migrate(db):
     columns = {row[1] for row in db.execute("PRAGMA table_info(event_details)")}
     if "flow_type" not in columns:
         db.execute("ALTER TABLE event_details ADD COLUMN flow_type TEXT")
+    if "fx_target" not in columns:
+        # Only the observation from the original import can identify this rate.
+        db.execute("ALTER TABLE event_details ADD COLUMN fx_target TEXT")
+        db.execute("""
+            UPDATE event_details SET fx_target=(
+                SELECT s.currency FROM events e JOIN snapshots s ON s.run=e.run
+                WHERE e.account=event_details.account AND e.external_id=event_details.external_id
+            ) WHERE fx_to_base IS NOT NULL
+        """)
+        db.execute("DROP VIEW IF EXISTS posted_events")
     extras = (
         ("excluded", "INTEGER NOT NULL DEFAULT 0"),
         ("transfer_pair_id", "TEXT"),
@@ -151,6 +159,9 @@ def migrate(db):
         ("manual", "INTEGER NOT NULL DEFAULT 0"),
         ("note", "TEXT"),
         ("exclude_locked", "INTEGER NOT NULL DEFAULT 0"),
+        ("scheme", "TEXT"),
+        ("counterparty", "TEXT"),
+        ("reference", "TEXT"),
     )
     for name, decl in extras:
         if name not in columns:
@@ -169,6 +180,11 @@ def migrate(db):
         SELECT account, external_id FROM events
     """)
     db.executescript("""
+CREATE VIEW IF NOT EXISTS posted_events AS
+    SELECT a.provider, a.label, e.*, d.description, d.category, d.fx_to_base, d.fx_target
+    FROM events e JOIN accounts a ON a.id=e.account
+    LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
+    WHERE coalesce(d.status,'posted')='posted';
 CREATE TABLE IF NOT EXISTS market_prices(
     symbol TEXT NOT NULL,
     date TEXT NOT NULL,
@@ -288,15 +304,23 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
                   event.instrument, number(event.quantity))
         old = db.execute("SELECT kind,occurred_at,amount,currency,instrument,quantity "
                          "FROM events WHERE account=? AND external_id=?", identity).fetchone()
-        details = (event.status, event.description, event.category, number(event.fx_to_base))
+        details = (event.status, event.description, event.category, number(event.fx_to_base),
+                   event.scheme, event.counterparty, event.reference,
+                   event.fx_target if event.fx_to_base is not None else None)
         flow_type = classify(key[0], event.kind, event.amount, event.category, event.description)
         previous_details = db.execute(
-            "SELECT status,description,category,fx_to_base FROM event_details "
-            "WHERE account=? AND external_id=?", identity
+            "SELECT status,description,category,fx_to_base,scheme,counterparty,reference,fx_target "
+            "FROM event_details WHERE account=? AND external_id=?", identity
         ).fetchone()
+        if (previous_details and previous_details[-1] is None and details[-1]
+                and previous_details[:-1] == details[:-1] and old == values):
+            # Exact re-import can establish an unverified historical pair.
+            db.execute("UPDATE event_details SET fx_target=? WHERE account=? AND external_id=?",
+                       (details[-1], *identity))
+            previous_details = details
         if old is None:
             db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)", (*identity, run, *values))
-        elif old == values and (previous_details or ("posted", None, None, None)) == details:
+        elif old == values and (previous_details or ("posted",) + (None,) * 7) == details:
             db.execute("UPDATE event_details SET flow_type=? WHERE account=? AND external_id=?",
                        (flow_type, *identity))
             db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
@@ -316,8 +340,9 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
             "FROM event_details WHERE account=? AND external_id=?", identity
         ).fetchone()
         db.execute("INSERT OR REPLACE INTO event_details(account,external_id,status,description,"
-                   "category,fx_to_base,flow_type,excluded,transfer_pair_id,internal_transfer,"
-                   "manual,note,exclude_locked) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   "category,fx_to_base,scheme,counterparty,reference,fx_target,flow_type,excluded,"
+                   "transfer_pair_id,internal_transfer,manual,note,exclude_locked) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (*identity, *details, flow_type, *(prior_flags or (0, None, 0, 0, None, 0))))
         db.execute("INSERT OR IGNORE INTO cashflow_ids(account, external_id) VALUES(?,?)", identity)
 
