@@ -176,16 +176,22 @@ FUNDING_PROVIDERS = frozenset({"trading212", "ibkr", "manual"})
 ACCOUNT_BUCKETS = ("isa", "gia", "cash")
 
 
-def is_isa_account(provider, label):
-    """ISA is an account type. Label `isa` wins regardless of provider."""
-    return (label or "").strip().lower() == "isa"
-
-
 def account_wrapper(provider, label):
-    key = (label or "").strip().lower()
-    if key in {"isa", "sipp", "lisa", "jisa", "cash_isa"}:
+    """Resolve tax wrappers from account identity, never transaction text."""
+    key = (label or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in {"isa", "stocks_and_shares_isa", "cash_isa"}:
+        return "isa"
+    if key in {"sipp", "lisa", "jisa"}:
         return key
-    return account_bucket(provider, label)
+    if provider in {"trading212", "ibkr"}:
+        if key in {"gia", "invest", "taxable", "broker", "default"}:
+            return "gia"
+        return "unclassified"
+    return "cash" if provider == "monzo" else "other"
+
+
+def is_isa_account(provider, label):
+    return account_wrapper(provider, label) == "isa"
 
 
 def account_bucket(provider, label):

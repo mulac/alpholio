@@ -92,3 +92,46 @@ class TaxLedgerTests(unittest.TestCase):
         sale = tax_cgt.TradeLot("A", day(3), "sell", quantity=D(1), amount=D(50))
         with self.assertRaises(tax_pack.TaxPackInputError):
             tax_pack.disposals_from_cgt(tax_cgt.compute_cgt([sale]))
+
+    def test_unclassified_alias_requires_a_mapping(self):
+        buy = event(1, -100, "buy").model_copy(
+            update={"instrument": "A", "quantity": D(1)}
+        )
+        batch = Batch(account="a", raw={"test": "{}"}, events=[buy])
+        sync(
+            self.db,
+            SimpleNamespace(provider="ibkr", label="family", sync=lambda _: batch),
+        )
+        rows = cash_flows(self.db)
+        with self.assertRaises(tax_cgt.CgtInputError):
+            tax_cgt.trade_lots_from_records(rows)
+        (lot,) = tax_cgt.trade_lots_from_records(
+            rows, wrappers={("ibkr", "family"): "sipp"}
+        )
+        self.assertFalse(lot.taxable)
+        self.assertFalse(tax_summary(self.db, as_of=day(2))["complete"])
+
+    def test_description_cannot_turn_an_invest_deposit_into_an_isa_subscription(self):
+        from alpholio.planning import isa_allowance
+
+        deposit = event(1, 100, "deposit", "ISA savings goal")
+        batch = Batch(account="a", raw={"test": "{}"}, events=[deposit])
+        sync(
+            self.db,
+            SimpleNamespace(
+                provider="trading212", label="invest", sync=lambda _: batch
+            ),
+        )
+        self.assertEqual(isa_allowance(self.db, as_of=day(2))["contributed"], "0")
+
+    def test_unconverted_subscription_withholds_headroom(self):
+        from alpholio.planning import isa_allowance
+
+        deposit = event(1, 100, "deposit").model_copy(update={"currency": "USD"})
+        batch = Batch(account="a", raw={"test": "{}"}, events=[deposit])
+        sync(
+            self.db, SimpleNamespace(provider="ibkr", label="isa", sync=lambda _: batch)
+        )
+        with self.assertRaisesRegex(ValueError, "headroom"):
+            isa_allowance(self.db, as_of=day(2))
+        self.assertFalse(tax_summary(self.db, as_of=day(2))["complete"])

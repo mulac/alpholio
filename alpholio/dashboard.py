@@ -1153,7 +1153,9 @@ async function loadTaxSummary(){
     if(data.complete === false){
       host.innerHTML = "";
       if(status){ status.className = "status-line err"; status.textContent =
-        "Tax totals incomplete. Verify GBP conversion for "+data.missing_fx.length+" ledger entries."; }
+        "Tax totals incomplete. "+(data.unclassified_accounts.length ?
+          "Check account wrappers for "+data.unclassified_accounts.map(a=>a.join("/")).join(", ")+". " : "")+
+          (data.missing_fx.length ? "Verify GBP conversion for "+data.missing_fx.length+" ledger entries." : ""); }
       return;
     }
     if(!years.length){

@@ -1,18 +1,14 @@
 """UK tax-year summaries and portfolio CSV downloads. Read-only."""
 
-from datetime import datetime
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from alpholio.database import number
 from alpholio.export import csv_bytes
-from alpholio.ledger import account_bucket, cash_flows, current_positions, is_isa_account
+from alpholio.ledger import account_wrapper, cash_flows, current_positions
 from alpholio.planning import ISA_ALLOWANCE, is_isa_inflow, london_today, uk_tax_year
-from alpholio.uk_tax import serialise_schedule, serialise_schedules
+from alpholio.uk_tax import SCHEDULES, serialise_schedule, serialise_schedules, uk_date
 
-LONDON = ZoneInfo("Europe/London")
 ZERO = Decimal(0)
-GIA_PROVIDERS = frozenset({"trading212", "ibkr"})
 
 LEDGER_COLUMNS = (
     "tax_year", "account_type", "occurred_at", "provider", "label", "flow_type", "kind",
@@ -23,21 +19,6 @@ POSITION_COLUMNS = (
     "ticker", "account", "provider", "label", "account_type", "quantity", "value",
     "currency", "value_gbp", "average_cost_gbp", "weight_pct",
 )
-
-
-def _flow_day(stamp):
-    return datetime.fromisoformat(stamp).astimezone(LONDON).date()
-
-
-def account_type(provider, label):
-    if (label or "").lower() in {"sipp", "lisa", "jisa", "cash_isa"}:
-        return label.lower()
-    if is_isa_account(provider, label):
-        return "isa"
-    if provider in GIA_PROVIDERS:
-        return "gia"
-    bucket = account_bucket(provider, label)
-    return "gia" if bucket == "gia" else bucket
 
 
 def _empty_bucket():
@@ -106,10 +87,11 @@ def tax_summary(db, *, as_of=None):
     as_of = as_of or london_today()
     years = {}
     missing_fx = []
+    unclassified = set()
     for flow in cash_flows(db):
         if flow.get("excluded"):
             continue
-        day = _flow_day(flow["occurred_at"])
+        day = uk_date(flow["occurred_at"])
         if day > as_of:
             continue
         start, end, label = uk_tax_year(day)
@@ -120,7 +102,9 @@ def tax_summary(db, *, as_of=None):
             isa=_empty_bucket(),
             gia=_empty_bucket(),
         ))
-        kind = account_type(flow.get("provider"), flow.get("label"))
+        kind = flow["account_wrapper"]
+        if kind == "unclassified":
+            unclassified.add((flow["provider"], flow["label"]))
         if kind not in {"isa", "gia"}:
             continue
         if flow["amount_base"] is None and flow["flow_type"] not in {"fx", "buy", "corporate_action"}:
@@ -156,20 +140,21 @@ def tax_summary(db, *, as_of=None):
         current_tax_year_start=current_start.isoformat(),
         current_tax_year_end=current_end.isoformat(),
         tax_schedule=(serialise_schedule(current_label)
-                      if current_label in {"2024/25", "2025/26", "2026/27"} else None),
-        tax_schedules=serialise_schedules(("2024/25", "2025/26", "2026/27")),
-        years=ordered, complete=not missing_fx, missing_fx=missing_fx,
+                      if current_label in SCHEDULES else None),
+        tax_schedules=serialise_schedules(),
+        years=ordered, complete=not (missing_fx or unclassified), missing_fx=missing_fx,
+        unclassified_accounts=sorted(unclassified),
     )
 
 
 def ledger_rows(db):
     rows = []
     for flow in cash_flows(db):
-        day = _flow_day(flow["occurred_at"])
+        day = uk_date(flow["occurred_at"])
         _start, _end, label = uk_tax_year(day)
         item = dict(flow)
         item["tax_year"] = label
-        item["account_type"] = account_type(flow.get("provider"), flow.get("label"))
+        item["account_type"] = account_wrapper(flow.get("provider"), flow.get("label"))
         rows.append(item)
     return rows
 
@@ -184,7 +169,7 @@ def positions_csv(db):
     for item in payload.get("positions") or []:
         rows.append(dict(
             item,
-            account_type=account_type(item.get("provider"), item.get("label")),
+            account_type=account_wrapper(item.get("provider"), item.get("label")),
         ))
     for account in payload.get("accounts") or []:
         rows.append(dict(
@@ -192,7 +177,7 @@ def positions_csv(db):
             account=account.get("account"),
             provider=account.get("provider"),
             label=account.get("label"),
-            account_type=account_type(account.get("provider"), account.get("label")),
+            account_type=account_wrapper(account.get("provider"), account.get("label")),
             quantity="",
             value=account.get("cash"),
             currency=account.get("currency"),

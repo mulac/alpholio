@@ -3,14 +3,19 @@
 from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from alpholio.database import number
 from alpholio.ledger import cash_flows, funding_breakdown, is_isa_account, overview
 from alpholio.projection import projection_summary, single_path
-from alpholio.uk_tax import DEFAULT_TAX_BAND, ISA_ALLOWANCE, tax_year_start, year_label
+from alpholio.uk_tax import (
+    DEFAULT_TAX_BAND,
+    ISA_ALLOWANCE,
+    LONDON,
+    tax_year_start,
+    uk_date,
+    year_label,
+)
 
-LONDON = ZoneInfo("Europe/London")
 ZERO = Decimal(0)
 BROKERS = frozenset({"trading212", "ibkr"})
 
@@ -34,25 +39,10 @@ def _shift_month(day, months):
     return date(year, month, min(day.day, last))
 
 
-def _flow_day(stamp):
-    return datetime.fromisoformat(stamp).astimezone(LONDON).date()
-
-
 def is_isa_inflow(flow):
-    if flow.get("amount_base") is None:
-        return False
-    amount = Decimal(flow["amount_base"])
-    kind = flow.get("flow_type")
-    if not ((kind == "deposit" and amount > 0) or (kind == "transfer" and amount > 0)):
-        return False
-    provider = flow.get("provider")
-    label = (flow.get("label") or "").lower()
-    text = f"{label} {flow.get('description') or ''} {flow.get('category') or ''}".lower()
-    if is_isa_account(provider, label):
-        return True
-    if provider == "trading212" and "isa" in text:
-        return True
-    return False
+    return (is_isa_account(flow.get("provider"), flow.get("label"))
+            and flow.get("flow_type") in {"deposit", "transfer"}
+            and Decimal(flow["amount"]) > 0)
 
 
 def isa_allowance(db, *, as_of=None):
@@ -65,9 +55,8 @@ def isa_allowance(db, *, as_of=None):
             continue
         if not is_isa_inflow(flow):
             continue
-        day = _flow_day(flow["occurred_at"])
-        if day < start or day > end or day > as_of:
-            continue
+        if flow["amount_base"] is None:
+            raise ValueError("ISA headroom unavailable. Verify the subscription’s GBP conversion.")
         amount = Decimal(flow["amount_base"])
         contributed += amount
         rows.append(dict(occurred_at=flow["occurred_at"], amount=number(amount),
@@ -110,7 +99,7 @@ def _broker_funding_by_month(db):
             delta = amount
         else:
             continue
-        stamp = _flow_day(flow["occurred_at"])
+        stamp = uk_date(flow["occurred_at"])
         key = stamp.strftime("%Y-%m")
         buckets[key] = buckets.get(key, ZERO) + delta
     return buckets, counted
@@ -180,7 +169,7 @@ def planning_snapshot(db, configured=(), *, as_of=None, sample=False,
 def sample_as_of(db):
     latest = None
     for flow in cash_flows(db):
-        day = _flow_day(flow["occurred_at"])
+        day = uk_date(flow["occurred_at"])
         if latest is None or day > latest:
             latest = day
     return latest or date(2026, 1, 2)
