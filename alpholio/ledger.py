@@ -1,11 +1,11 @@
 """Read-only queries over the unified SQLite cash-flow ledger."""
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from alpholio.database import number
+from alpholio.database import number, utc
 from alpholio.flows import BASE, classify, signed_external, to_base
 from alpholio.transfers import Boundary, coerce_boundary, transfer_excluded
 
@@ -371,6 +371,24 @@ def monthly_savings(flows):
     return dict(months=months, totals=frozen_totals, currency=BASE,
                 note=("Net savings includes interest and dividends. "
                       "Net contributions are deposits plus transfers minus withdrawals."))
+
+
+def account_snapshots(db, *, as_of=None):
+    """Last snapshot per account with evidence through the London day."""
+    cutoff = None
+    if as_of is not None and as_of < date.max:
+        cutoff = utc(datetime.combine(as_of + timedelta(days=1), datetime.min.time(), LONDON))
+    return _rows(db, """
+        SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments
+        FROM accounts a
+        LEFT JOIN snapshots s ON s.account=a.id AND s.observed_at=(
+            SELECT max(observed_at) FROM snapshots WHERE account=a.id
+            AND (:cutoff IS NULL OR observed_at < :cutoff))
+        WHERE s.run IS NOT NULL OR EXISTS (
+            SELECT 1 FROM events WHERE account=a.id
+            AND (:cutoff IS NULL OR occurred_at < :cutoff))
+        ORDER BY a.provider, a.label
+    """, {"cutoff": cutoff})
 
 
 def overview(db, configured=()):

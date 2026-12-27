@@ -1,7 +1,7 @@
 """Replay ledger cash flows against allocation strategies and price series."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
@@ -18,10 +18,10 @@ from alpholio.macro import (
     realised_cpi,
 )
 from alpholio.backtest.prices import PriceError, calendar, close_on_or_before
-from alpholio.database import number, utc
+from alpholio.database import number
 from alpholio.flows import BASE
 from alpholio.inputs import parse_finite_decimal
-from alpholio.ledger import breakdown, cash_flows
+from alpholio.ledger import account_snapshots, breakdown, cash_flows
 from alpholio.transfers import Boundary
 
 LONDON = ZoneInfo("Europe/London")
@@ -581,21 +581,8 @@ def _with_drawdown(series):
 
 def snapshot_portfolio_value(db, *, brokers_only=True, provider=None, account=None, as_of=None):
     """Select observations through the requested London day, never later."""
-    cutoff = None
-    if as_of is not None and as_of < date.max:
-        cutoff = utc(datetime.combine(as_of + timedelta(days=1), datetime.min.time(), LONDON))
     provider, account = _normalise_filter(provider, account)
-    rows = db.execute("""
-        SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments
-        FROM accounts a
-        LEFT JOIN snapshots s ON s.account=a.id AND s.observed_at=(
-            SELECT max(observed_at) FROM snapshots WHERE account=a.id
-            AND (:cutoff IS NULL OR observed_at < :cutoff))
-        WHERE s.run IS NOT NULL OR EXISTS (
-            SELECT 1 FROM events WHERE account=a.id
-            AND (:cutoff IS NULL OR occurred_at < :cutoff))
-        ORDER BY a.provider, a.label
-    """, {"cutoff": cutoff}).fetchall()
+    rows = account_snapshots(db, as_of=as_of)
     total = ZERO
     cash = ZERO
     observed = None
