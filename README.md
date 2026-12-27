@@ -224,7 +224,11 @@ statement. The ledger CSV includes the reported rate and target.
 Use `isa`, `stocks_and_shares_isa` or `cash_isa` for ordinary ISA accounts.
 The tax summary treats broker labels `invest`, `gia`, `taxable`, `broker` and
 `default` as taxable. Other broker aliases require classification before
-relying on tax totals. SIPP, LISA and JISA are outside this simple summary.
+relying on tax totals. SIPP, LISA and JISA income is outside this simple summary.
+New LISA deposits count towards the shared adult ISA allowance. The separate
+LISA cap and flexible replacements are unmodelled. Unclassified inflows,
+ambiguous inbound ISA transfers and missing subscription conversions prevent
+a headroom estimate. Record only new subscriptions as deposits.
 The CGT adapter accepts an explicit `wrappers` mapping keyed by provider and
 label. Never change a stored account label just to change a tax assumption.
 
