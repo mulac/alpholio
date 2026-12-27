@@ -322,10 +322,10 @@ class WrapperAndAdapterTests(unittest.TestCase):
         rows = [
             {"external_id": "a", "kind": "buy", "occurred_at": "2024-01-02T10:00:00Z",
              "amount": "-1000", "currency": "USD", "instrument": SEC, "quantity": "10",
-             "fx_to_base": "0.75"},
+             "fx_to_base": "0.75", "fx_target": "GBP"},
             {"external_id": "b", "kind": "sell", "occurred_at": "2025-06-02T10:00:00Z",
              "amount": "1000", "currency": "USD", "instrument": SEC, "quantity": "-10",
-             "fx_to_base": "0.80"},
+             "fx_to_base": "0.80", "fx_target": "GBP"},
         ]
         result = compute_cgt(trade_lots_from_records(rows))
         self.assertEqual(result.matches[0].gain_gbp, D("50.00"))
