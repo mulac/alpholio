@@ -152,13 +152,8 @@ def parse_trading212(text):
             action, stamp.isoformat(), total, _cell(row, headers, "Ticker"),
             _cell(row, headers, "No. of shares"),
         )
-        fx = _decimal(_cell(row, headers, "Exchange rate"))
-        if currency == "GBP":
-            fx_to_base = Decimal(1)
-        elif fx and fx > 0:
-            fx_to_base = fx
-        else:
-            fx_to_base = None
+        # Exchange rate describes the trade, not necessarily a conversion of Total to GBP.
+        fx_to_base = Decimal(1) if currency == "GBP" else None
         quantity = _decimal(_cell(row, headers, "No. of shares"))
         if kind == "sell" and quantity is not None:
             quantity = -abs(quantity)

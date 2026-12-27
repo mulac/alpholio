@@ -96,7 +96,7 @@ def _events_ibkr():
             events.append(Event(
                 external_id=f"sample:ibkr:div:{i:02d}", kind="cash:Dividends",
                 occurred_at=stamp + timedelta(days=10), amount="12.50", currency="USD",
-                fx_to_base="0.79", instrument="VUSA", description="USD dividend",
+                fx_to_base="0.79", fx_target="GBP", instrument="VUSA", description="USD dividend",
             ))
         if i == 8:
             events.append(Event(
