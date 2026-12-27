@@ -200,11 +200,16 @@ def _get(record: object, name: str, default: object = None) -> object:
 def trade_lots_from_records(
     records: Iterable[object],
     *,
-    account_wrapper: str = "gia",
+    account_wrapper: str | None = None,
+    wrappers: Mapping[tuple[str, str], str] | None = None,
     amounts_are_net: bool = True,
     security_field: str = "instrument",
 ) -> tuple[TradeLot, ...]:
     """Adapt Alpholio ``Event`` objects or ledger flow dicts into trade lots.
+
+    Supply account_wrapper for bare events. Ledger rows carry the wrapper
+    from account classification. Use wrappers[(provider, label)] to supply
+    explicit overrides. Unknown or unmapped accounts are rejected.
 
     Buys and sells are recognised from ``kind`` (``buy``/``sell``) or, for
     other kinds, from the sign of ``quantity``. Records that are not posted,
@@ -253,7 +258,18 @@ def trade_lots_from_records(
         occurred = _get(record, "trade_date", _get(record, "occurred_at"))
         if occurred is None:
             raise CgtInputError("record has no trade date")
-        wrapper = _get(record, "account_wrapper", _get(record, "wrapper", account_wrapper))
+        key = (str(_get(record, "provider", "")), str(_get(record, "label", "")))
+        wrapper = _get(record, "account_wrapper") or _get(record, "wrapper")
+        if wrappers is not None:
+            wrapper = wrappers.get(key)
+        elif not wrapper and key == ("", ""):
+            wrapper = account_wrapper
+        if not wrapper or (not is_tax_wrapped(str(wrapper))
+                           and normalise_wrapper(str(wrapper)) not in {"gia", "invest", "taxable"}):
+            raise CgtInputError(f"Supply an explicit account wrapper for {key}")
+        trade_id = _get(record, "external_id") or _get(record, "trade_id") or f"record:{index}"
+        if key != ("", ""):
+            trade_id = f"{key[0]}:{key[1]}:{trade_id}"
         lots.append(TradeLot(
             security=str(instrument),
             trade_date=uk_date(cast("date | datetime | str", occurred)),
@@ -263,8 +279,8 @@ def trade_lots_from_records(
             fees=fees,
             currency=currency,
             fx_to_gbp=fx,
-            account_wrapper=str(wrapper or account_wrapper),
-            trade_id=str(_get(record, "external_id", _get(record, "trade_id", "")) or f"record:{index}"),
+            account_wrapper=str(wrapper),
+            trade_id=str(trade_id),
         ))
     return tuple(lots)
 

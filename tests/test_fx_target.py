@@ -44,7 +44,7 @@ class FxTargetTests(unittest.TestCase):
         )
         batch = parse(xml)
         with self.assertRaises(CgtInputError):
-            trade_lots_from_records(batch.events)
+            trade_lots_from_records(batch.events, account_wrapper="gia")
         sync(
             self.db,
             SimpleNamespace(provider="ibkr", label="test", sync=lambda _: batch),
