@@ -5,6 +5,7 @@ from decimal import InvalidOperation
 
 from alpholio.backtest.engine import compare_strategies, parse_weights, run
 from alpholio.backtest.prices import PriceError
+from alpholio.backtest.reporting import report_prices, requested_as_of
 from alpholio.connections import configured_accounts
 from alpholio.database import report_connection
 from alpholio.inputs import parse_limit
@@ -12,7 +13,6 @@ from alpholio.ledger import cash_flows, current_positions, overview, provider_he
 from alpholio.macro import default_cache_path, load_macro
 from alpholio.planning import (
     contribution_pace,
-    london_today,
     planning_snapshot,
     portfolio_value,
     sample_as_of,
@@ -60,6 +60,7 @@ TOOLS = (
             properties=dict(
                 weights=dict(description="Allocation string or object, e.g. VWRL:0.6,VUSA:0.4"),
                 benchmark=dict(type="string"),
+                as_of=dict(type="string", description="ISO date for the replay"),
                 rebalance=dict(type="string"),
                 cost_bps=dict(type="integer"),
                 sample=dict(type="boolean"),
@@ -184,18 +185,18 @@ def _weights(value):
     return parse_weights(str(value))
 
 
-def call_tool(settings, name, arguments, prices_loader):
+def call_tool(settings, name, arguments, prices_loader=None):
     arguments = arguments or {}
     if name not in TOOL_NAMES:
         raise ValueError("Unknown tool")
     sample = _truthy(arguments.get("sample"))
-    if sample:
-        from alpholio.backtest.prices import load_fixture
-
-        def prices_loader(symbols):
-            return load_fixture(symbols, macro=load_macro(cache_path=default_cache_path(settings.db))), "fixture"
-
     db = build_sample_db() if sample else report_connection(settings.db)
+
+    def prices_for(symbols):
+        if sample or prices_loader is None:
+            return report_prices(settings, symbols, db=db, sample=sample)
+        return prices_loader(symbols)
+
     try:
         configured = () if sample else configured_accounts(settings)
         if name == "portfolio_overview":
@@ -222,10 +223,11 @@ def call_tool(settings, name, arguments, prices_loader):
             rebalance = arguments.get("rebalance") or "on_flow"
             cost_bps = int(arguments.get("cost_bps") or 0)
             symbols = tuple(dict.fromkeys([*weights, benchmark, "CASH"]))
-            loaded = prices_loader(symbols)
+            loaded = prices_for(symbols)
             prices, source = loaded if isinstance(loaded, tuple) else (loaded, None)
             result = run(db, prices, weights=weights, benchmark=benchmark,
                          rebalance=rebalance, cost_bps=cost_bps,
+                         as_of=requested_as_of(arguments.get("as_of")),
                          provider=arguments.get("provider"),
                          account=arguments.get("account"),
                          price_source=source,
@@ -316,16 +318,9 @@ def call_tool(settings, name, arguments, prices_loader):
             for spec in parsed:
                 symbols.extend(spec["weights"])
             symbols.append("CASH")
-            loaded = prices_loader(tuple(dict.fromkeys(symbols)))
+            loaded = prices_for(tuple(dict.fromkeys(symbols)))
             prices, source = loaded if isinstance(loaded, tuple) else (loaded, None)
-            as_of = arguments.get("as_of")
-            if as_of:
-                from datetime import date
-                day = date.fromisoformat(str(as_of))
-            elif sample:
-                day = sample_as_of(db)
-            else:
-                day = london_today()
+            day = requested_as_of(arguments.get("as_of"))
             payload = compare_strategies(
                 db, prices, parsed, rebalance=rebalance, cost_bps=cost_bps,
                 as_of=day, price_source=source,
@@ -367,7 +362,7 @@ def call_tool(settings, name, arguments, prices_loader):
         db.close()
 
 
-def handle_rpc(settings, message, prices_loader):
+def handle_rpc(settings, message, prices_loader=None):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _rpc_error(None, -32600, "Invalid Request"), 400
     method = message.get("method")

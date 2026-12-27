@@ -51,10 +51,13 @@ def main():
             # so saved values can be updated or cleared without a restart.
             serve(settings)
             return
-        settings = with_saved_credentials(settings)
         if args.account == "backtest":
-            run_cli(settings, args)
+            try:
+                run_cli(settings, args)
+            except ValueError as exc:
+                raise SystemExit(f"Backtest unavailable. {exc}") from None
             return
+        settings = with_saved_credentials(settings)
         prepare_storage(settings)
         provider, backfill = cli_provider(args, settings)
         if backfill:

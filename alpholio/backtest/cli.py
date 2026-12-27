@@ -5,7 +5,8 @@ from datetime import date
 from pathlib import Path
 
 from alpholio.backtest.engine import parse_weights, run
-from alpholio.backtest.prices import resolve_prices
+from alpholio.backtest.reporting import report_prices, requested_as_of
+from alpholio.macro import default_cache_path, load_macro
 from alpholio.database import report_connection
 
 
@@ -30,10 +31,12 @@ def run_cli(settings, args):
     symbols = tuple(dict.fromkeys([*weights, args.benchmark.upper(), "CASH"]))
     db = report_connection(settings.db)
     try:
-        prices, source = resolve_prices(symbols=symbols, csv_path=args.prices, cache_path=args.cache,
-                             live=args.live, db=db)
+        prices, source = report_prices(
+            settings, symbols, csv_path=args.prices, cache_path=args.cache, live=args.live, db=db,
+        )
         result = run(db, prices, price_source=source, weights=weights, benchmark=args.benchmark.upper(),
-                     rebalance=args.rebalance, cost_bps=args.cost_bps, as_of=args.as_of,
+                     rebalance=args.rebalance, cost_bps=args.cost_bps, as_of=requested_as_of(args.as_of),
+                     macro=load_macro(cache_path=default_cache_path(settings.db)),
                      include_bank_spending=args.include_bank_spending,
                      include_bank_transfers=args.include_bank_transfers)
     finally:

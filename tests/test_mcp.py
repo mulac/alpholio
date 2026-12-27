@@ -57,6 +57,44 @@ class McpHttpTests(unittest.TestCase):
         self.assertNotIn("location", headers)
         self.assertFalse(300 <= status < 400)
 
+    def test_cli_http_export_and_mcp_replay_identical_dated_evidence(self):
+        import subprocess
+        import sys
+        from contextlib import closing
+        from alpholio.database import connect
+        from alpholio.manual import add_cashflow
+
+        quotes = self.root / "prices.csv"
+        quotes.write_text("date,symbol,currency,close,kind\n"
+                          "2025-01-03,VWRL,GBP,100,total_return\n"
+                          "2025-01-06,VWRL,GBP,110,total_return\n"
+                          "2025-01-07,VWRL,GBP,500,total_return\n")
+        self.settings.price_series = quotes
+        with closing(connect(self.settings.db)) as db:
+            for day, amount in (("2025-01-03", 101), ("2025-01-07", 500)):
+                add_cashflow(db, dict(account="main", date=day, amount=amount, kind="deposit"))
+        before = self.settings.db.read_bytes()
+        cli = json.loads(subprocess.check_output(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "main.py"),
+             "backtest", "--as-of", "2025-01-06", "--cost-bps", "100"],
+            cwd=self.root, env={"DB":str(self.settings.db), "PRICE_SERIES":str(quotes),
+                                "ALPHOLIO_OFFLINE":"1"},
+        ))
+        self.assertEqual(cli["strategy"]["metrics"]["terminal_value"], "110")
+        status, raw, _ = self.post("/mcp", {
+            "jsonrpc":"2.0", "id":1, "method":"tools/call",
+            "params":{"name":"run_backtest","arguments":{"as_of":"2025-01-06","cost_bps":100}},
+        })
+        self.assertEqual(status, 200)
+        reports = [json.loads(raw)["result"]["structuredContent"]]
+        for path in ("/api/backtest", "/api/export/backtest.json"):
+            with closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as conn:
+                conn.request("GET", path+"?as_of=2025-01-06&cost_bps=100")
+                reports.append(json.loads(conn.getresponse().read()))
+        for report in reports:
+            self.assertEqual({key:report[key] for key in cli}, cli)
+        self.assertEqual(before, self.settings.db.read_bytes())
+
     def test_both_paths_initialize_list_and_call_without_redirects(self):
         for path in ("/mcp", "/mcp/"):
             status, raw, headers = self.post(path, INIT)
