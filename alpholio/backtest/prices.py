@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from alpholio.flows import BASE
-from alpholio.market.yahoo import PriceError, _series
+from alpholio.market.yahoo import PENCE, PriceError, _series
 
 FIXTURE = {
     "VWRL": {
@@ -189,7 +189,7 @@ def _macro_snapshot(macro=None, cache_path=None):
 def _cash_series(days, *, macro=None, cache_path=None, source=None):
     from alpholio.macro import cash_series
     item = cash_series(days, _macro_snapshot(macro, cache_path))
-    if source:
+    if source == "fixture":
         item["source"] = source
     item["_dates"] = sorted(item["closes"])
     return item
@@ -207,6 +207,7 @@ def load_fixture(symbols=None, *, macro=None, cache_path=None):
             continue
         series[symbol] = _series(symbol, FIXTURE[symbol]["currency"], FIXTURE[symbol]["kind"],
                                  FIXTURE[symbol]["closes"])
+        series[symbol]["source"] = "fixture"
         days = sorted(series[symbol]["closes"]) if days is None else days
     if "CASH" in wanted:
         calendar_days = days or [date.fromisoformat(day) for day in FIXTURE["CASH"]["closes"]]
@@ -236,7 +237,7 @@ def load_cache(path):
     data = json.loads(Path(path).read_text())
     result = {}
     for symbol, item in data.items():
-        if not item.get("source") or item["source"] == "fixture" or not item.get("quoted_currency"):
+        if not item.get("source") or item["source"] == "fixture" or item.get("quoted_currency") not in PENCE | {BASE}:
             raise PriceError(f"Unverified cache for {symbol}. Refresh market data")
         result[symbol] = dict(_series(symbol, item["currency"], item.get("kind"), item["closes"]),
                               source=item["source"], quoted_currency=item["quoted_currency"])
@@ -244,8 +245,11 @@ def load_cache(path):
 
 
 def save_cache(path, series):
+    if any(item.get("source") == "fixture" for item in series.values()):
+        raise PriceError("Refusing to cache demonstration prices")
     payload = {symbol: dict(currency=item["currency"], kind=item["kind"],
-                            source=item.get("source"), quoted_currency=item.get("quoted_currency", item["currency"]),
+                            source=item.get("cached_from") or item.get("source"),
+                            quoted_currency=item.get("quoted_currency", item["currency"]),
                             closes={day.isoformat(): format(close, "f")
                                     for day, close in item["closes"].items()})
                for symbol, item in series.items()}

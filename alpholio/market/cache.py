@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from alpholio.database import number
 from alpholio.flows import BASE
-from alpholio.market.yahoo import PriceError, _series
+from alpholio.market.yahoo import PENCE, PriceError, _series
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS market_prices(
@@ -33,17 +33,17 @@ def ensure_price_tables(db):
 
 
 def _now():
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat()
 
 
 def save_sqlite_prices(db, series, *, source):
     fetched = _now()
     rows = []
     for symbol, item in series.items():
-        origin = item.get("source") or source
+        origin = item.get("cached_from") or item.get("source") or source
         if symbol == "CASH":
             continue  # always recompute from dated Bank Rate observations
-        if not origin or origin == "fixture":
+        if not origin or origin == "fixture" or item.get("quoted_currency", BASE) not in PENCE | {BASE}:
             raise PriceError("Refusing to cache unverified prices")
         checked = _series(symbol, item["currency"], item["kind"], item["closes"])
         for day, close in checked["closes"].items():
@@ -51,11 +51,12 @@ def save_sqlite_prices(db, series, *, source):
             rows.append((symbol, stamp, number(close if isinstance(close, Decimal) else Decimal(str(close))),
                          origin, fetched, item["kind"], item.get("quoted_currency", BASE)))
     with db:
+        # An adjusted history is one revision. A split can reprice the past.
+        db.executemany("DELETE FROM market_prices WHERE symbol=?",
+                       [(symbol,) for symbol in series if symbol != "CASH"])
         db.executemany(
             "INSERT INTO market_prices(symbol, date, close_gbp, source, fetched_at, kind, quoted_currency) "
-            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(symbol, date) DO UPDATE SET "
-            "kind=excluded.kind, quoted_currency=excluded.quoted_currency, "
-            "close_gbp=excluded.close_gbp, source=excluded.source, fetched_at=excluded.fetched_at",
+            "VALUES(?,?,?,?,?,?,?)",
             rows,
         )
         db.execute(
@@ -94,7 +95,8 @@ def load_sqlite_prices(db, symbols, *, currency=BASE, macro=None, cache_path=Non
         if not rows:
             continue
         origins = {(row[2], row[3]) for row in rows}
-        if len(origins) != 1 or not rows[0][3]:
+        if (len(origins) != 1 or rows[0][3] not in PENCE | {BASE}
+                or rows[0][2] in {"", "fixture"}):
             raise PriceError(f"Inconsistent price history for {symbol}. Refresh market data")
         closes = {date.fromisoformat(day): Decimal(close) for day, close, _, _ in rows}
         item = _series(symbol, currency, "total_return", closes)
