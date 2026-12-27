@@ -590,7 +590,7 @@ def _effective_cagr(
     initial: Decimal, contribution: Decimal, years: int, target: Decimal
 ) -> Decimal | None:
     invested = initial + contribution * years
-    if invested <= ZERO:
+    if invested <= ZERO or (initial == ZERO and years == 1):
         return None
     if target <= ZERO:
         return -HUNDRED

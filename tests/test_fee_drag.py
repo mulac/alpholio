@@ -242,6 +242,11 @@ class ComparisonTests(unittest.TestCase):
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_only_contribution_at_horizon_has_no_return(self):
+        result = project_fee_drag_over_horizon(0, 1000, 1, 5, 0)
+        self.assertIsNone(result.effective_net_cagr_pct)
+        self.assertEqual(result.net_final_gbp, 1000)
+
     def test_one_year_separates_direct_fees_from_compounding(self):
         result = project_fee_drag_over_horizon(
             D("10000"),
