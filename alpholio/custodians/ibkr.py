@@ -440,12 +440,27 @@ def parse(body, *, account_id=None, timezone="Europe/London", cursor=None):
         # overlapping re-sync of the same rows produces the same keys.
         repeats = {}
         numbered = []
-        for item in parsed:
+        for row, item in zip(kept, parsed, strict=True):
             if ":derived:" in item.external_id:
                 n = repeats.get(item.external_id, 0)
                 repeats[item.external_id] = n + 1
                 if n:
                     item = item.model_copy(update=dict(external_id=f"{item.external_id}#{n + 1}"))
+            if item.kind == "fx" and row.get("ibCommission"):
+                commission = money(row, "ibCommission")
+                if commission:
+                    currency = required(row, "ibCommissionCurrency", "FX commission currency")
+                    # netCash already includes commission in the same currency.
+                    if currency == item.currency:
+                        item = item.model_copy(update={"amount": item.amount - commission})
+                    rate_to_base = (Decimal(1) if currency == base else
+                                    item.fx_to_base if currency == item.currency else None)
+                    numbered.append(Event(
+                        external_id="FXFee:" + item.external_id, kind="fee",
+                        amount=commission, currency=currency, occurred_at=item.occurred_at,
+                        description="FX commission", fx_to_base=rate_to_base,
+                        fx_target=base if rate_to_base else None,
+                    ))
             numbered.append(item)
         events.extend(numbered)
 

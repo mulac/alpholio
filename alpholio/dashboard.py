@@ -1150,6 +1150,12 @@ async function loadTaxSummary(){
   try{
     const data = await api(withSample("/api/export/tax-summary"));
     const years = data.years || [];
+    if(data.complete === false){
+      host.innerHTML = "";
+      if(status){ status.className = "status-line err"; status.textContent =
+        "Tax totals incomplete. Verify GBP conversion for "+data.missing_fx.length+" ledger entries."; }
+      return;
+    }
     if(!years.length){
       host.innerHTML = "<p class=muted>No ISA or GIA cash flows yet.</p>";
       if(status) status.textContent = "";

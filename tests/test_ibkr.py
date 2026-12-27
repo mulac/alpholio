@@ -234,6 +234,29 @@ class OptionsAndDiagnosticsTests(unittest.TestCase):
         path.write_bytes(data)
         return sync(self.db, InteractiveBrokers("broker", file=path))
 
+    def test_fx_principal_is_not_a_fee_and_commission_is_booked_once(self):
+        from alpholio.tax_export import tax_summary
+        report = OPTIONS.replace(b'netCash="80"', b'netCash="78" ibCommission="-2" ibCommissionCurrency="GBP"')
+        for _ in range(2):
+            batch = self.sync_bytes(report)
+            legs = [e for e in batch.events if e.external_id.endswith(":7002")]
+            self.assertEqual({e.kind: e.amount for e in legs}, {"fx": 80, "fee": -2})
+            self.assertEqual(sum(e.amount for e in legs), 78)
+        year = tax_summary(self.db)["years"][0]
+        self.assertEqual(year["gia"]["fx_fees"], "2")
+
+    def test_fx_principal_without_reported_cost(self):
+        from alpholio.tax_export import tax_summary
+        self.sync_bytes(OPTIONS)
+        self.assertEqual(tax_summary(self.db)["years"][0]["gia"]["fx_fees"], "0")
+
+    def test_commission_in_third_currency_needs_its_own_rate(self):
+        from alpholio.tax_export import tax_summary
+        self.sync_bytes(OPTIONS.replace(b'netCash="80"', b'netCash="80" ibCommission="-2" ibCommissionCurrency="EUR"'))
+        report = tax_summary(self.db)
+        self.assertFalse(report["complete"])
+        self.assertEqual([row["currency"] for row in report["missing_fx"]], ["EUR"])
+
     def test_option_positions_use_position_value_once_and_convert_to_gbp(self):
         batch = parse(OPTIONS)
         snapshot = batch.snapshot
