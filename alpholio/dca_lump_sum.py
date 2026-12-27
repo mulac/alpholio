@@ -417,7 +417,8 @@ def compare_lump_sum_vs_dca(
         for m, ret in enumerate(returns):
             contribution = ZERO
             if m < months:
-                contribution = tranches[m]
+                # A negative cash yield can consume part of the next tranche.
+                contribution = min(tranches[m], dca_cash)
                 dca_invested += contribution
                 dca_cash -= contribution
             growth = ONE + ret / HUNDRED
