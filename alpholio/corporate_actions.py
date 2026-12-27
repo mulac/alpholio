@@ -405,7 +405,8 @@ def apply_split(
         if fractional > 0:
             # Proportional share of cost; residual stays with the pool.
             fractional_cost = _to_penny(pool.total_cost_gbp * fractional / theoretical)
-            fractional_cost = min(fractional_cost, pool.total_cost_gbp)
+            fractional_cost = (pool.total_cost_gbp if new_quantity == 0
+                               else min(fractional_cost, pool.total_cost_gbp))
     elif event.cash_in_lieu_gbp != 0:
         raise CorporateActionError(
             "cash_in_lieu_gbp requires round_down_fractions=True"
