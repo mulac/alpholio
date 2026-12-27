@@ -504,11 +504,6 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
         series = fetch_live(symbols, currency=currency, getter=getter, macro=macro,
                             cache_path=macro_cache)
         source = next((item.get("source") for item in series.values() if item.get("source")), "yahoo")
-        if db is not None:
-            from alpholio.market.cache import save_sqlite_prices
-            save_sqlite_prices(db, series, source=source)
-        if cache_path:
-            save_cache(cache_path, series)
     series = _rebuild_cash(series, symbols, macro=macro, cache_path=macro_cache, source=source)
     missing = sorted(set(symbols) - set(series))
     if missing:
