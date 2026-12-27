@@ -72,6 +72,7 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
         amount_base = to_base(amount_d, currency, fx, base=base)
         flows.append(dict(
             id=flow_id, provider=prov, label=acct, external_id=external_id, kind=kind,
+            account_wrapper=account_wrapper(prov, acct),
             flow_type=classified, occurred_at=occurred_at, amount=amount,
             currency=currency, fx_to_base="1" if currency == base else number(fx),
             fx_target=base if amount_base is not None else None,
@@ -178,6 +179,13 @@ ACCOUNT_BUCKETS = ("isa", "gia", "cash")
 def is_isa_account(provider, label):
     """ISA is an account type. Label `isa` wins regardless of provider."""
     return (label or "").strip().lower() == "isa"
+
+
+def account_wrapper(provider, label):
+    key = (label or "").strip().lower()
+    if key in {"isa", "sipp", "lisa", "jisa", "cash_isa"}:
+        return key
+    return account_bucket(provider, label)
 
 
 def account_bucket(provider, label):

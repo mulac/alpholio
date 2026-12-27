@@ -312,7 +312,7 @@ class WrapperAndAdapterTests(unittest.TestCase):
             Event(external_id="e3", kind="dividend", occurred_at=datetime(2025, 6, 3, 10, tzinfo=UTC),
                   amount=D(5), currency="GBP", instrument=SEC),
         ]
-        lots = trade_lots_from_records(events)
+        lots = trade_lots_from_records(events, account_wrapper="gia")
         self.assertEqual([lot.action for lot in lots], ["buy", "sell"])
         result = compute_cgt(lots)
         self.assertEqual(result.matches[0].gain_gbp, D(500))
@@ -327,7 +327,7 @@ class WrapperAndAdapterTests(unittest.TestCase):
              "amount": "1000", "currency": "USD", "instrument": SEC, "quantity": "-10",
              "fx_to_base": "0.80", "fx_target": "GBP"},
         ]
-        result = compute_cgt(trade_lots_from_records(rows))
+        result = compute_cgt(trade_lots_from_records(rows, account_wrapper="gia"))
         self.assertEqual(result.matches[0].gain_gbp, D("50.00"))
 
     def test_adapter_wrapper_argument_excludes_isa(self):

@@ -729,6 +729,18 @@ def compute_reconciliation_digest(pack: UkTaxYearPack) -> str:
     return hashlib.sha256(canonical_summary_json(pack).encode("utf-8")).hexdigest()
 
 
+def disposals_from_cgt(result) -> tuple[DisposalRecord, ...]:
+    """Represent each matched taxable disposal once, including disposal fees."""
+    records = []
+    for sale in result.disposals:
+        if sale.unmatched_quantity:
+            raise TaxPackInputError(f"Incomplete cost basis for {sale.disposal_id}")
+        costs = sum((match.allowable_costs_gbp for match in sale.matches), _ZERO)
+        records.append(DisposalRecord(sale.disposal_date, sale.security,
+                                      sale.proceeds_gbp, costs))
+    return tuple(records)
+
+
 def build_uk_tax_year_pack(
     tax_year: str,
     tax_band: TaxBand | str = "higher",
@@ -1075,6 +1087,7 @@ __all__ = [
     "Wrapper",
     "annual_exempt_amount",
     "build_uk_tax_year_pack",
+    "disposals_from_cgt",
     "canonical_summary_json",
     "compute_reconciliation_digest",
     "dividend_allowance",
