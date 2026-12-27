@@ -6,7 +6,7 @@ from decimal import InvalidOperation
 from alpholio.backtest.engine import compare_strategies, parse_weights, run
 from alpholio.backtest.prices import PriceError
 from alpholio.connections import configured_accounts
-from alpholio.database import connect
+from alpholio.database import report_connection
 from alpholio.inputs import parse_limit
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro
@@ -19,7 +19,6 @@ from alpholio.planning import (
 )
 from alpholio.projection import projection_summary
 from alpholio.sample import build_sample_db
-from alpholio.sync import prepare_storage
 
 PROTOCOL_VERSIONS = (
     "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05",
@@ -164,13 +163,6 @@ def _truthy(value):
     return str(value).lower() in {"1", "true", "yes"}
 
 
-def _open_db(settings, sample):
-    if sample:
-        return build_sample_db(), True
-    prepare_storage(settings)
-    return connect(settings.db), False
-
-
 def _safe_health(rows):
     cleaned = []
     for row in rows:
@@ -203,7 +195,7 @@ def call_tool(settings, name, arguments, prices_loader):
         def prices_loader(symbols):
             return load_fixture(symbols, macro=load_macro(cache_path=default_cache_path(settings.db))), "fixture"
 
-    db, owned = _open_db(settings, sample)
+    db = build_sample_db() if sample else report_connection(settings.db)
     try:
         configured = () if sample else configured_accounts(settings)
         if name == "portfolio_overview":
@@ -372,10 +364,7 @@ def call_tool(settings, name, arguments, prices_loader):
             return payload
         raise ValueError("Unknown tool")
     finally:
-        if owned or sample:
-            db.close()
-        else:
-            db.close()
+        db.close()
 
 
 def handle_rpc(settings, message, prices_loader):

@@ -55,7 +55,7 @@ from alpholio.runtime_cache import (
 from alpholio.tax_export import ledger_csv, positions_csv, tax_summary
 from alpholio.custodians.monzo_auth import Tokens, authorize_url, callback_code
 from alpholio.dashboard import CSS_BYTES, CSS_PATH, HTML, JS_BYTES, JS_PATH
-from alpholio.database import connect
+from alpholio.database import connect, report_connection
 from alpholio.inputs import parse_bool, parse_iso_date, parse_limit
 from alpholio.ledger import cash_flows, current_positions, overview, provider_health
 from alpholio.macro import default_cache_path, load_macro, macro_status, refresh_macro
@@ -103,9 +103,8 @@ def snapshot(settings, *, sample=False):
         data["interval"] = settings.sync_interval
         data["sample"] = True
         return data
-    prepare_storage(settings)
     configured = configured_accounts(settings)
-    with closing(connect(settings.db)) as db:
+    with closing(report_connection(settings.db)) as db:
         data = overview(db, configured)
         runs = db.execute(
             "SELECT provider,label,started_at,finished_at,error_type FROM sync_runs "
@@ -199,8 +198,7 @@ def _prices(settings, symbols, live=False, db=None, sample=False):
     csv_path = settings.price_series
     owned = False
     if db is None:
-        prepare_storage(settings)
-        db = connect(settings.db)
+        db = report_connection(settings.db)
         owned = True
     try:
         cache_file = cache if cache.is_file() else None
@@ -376,7 +374,8 @@ def handler_for(status):
                 return
             if path == "/readyz":
                 try:
-                    ready(status.settings)
+                    with closing(report_connection(status.settings.db)) as db:
+                        db.execute("SELECT 1 FROM accounts LIMIT 1")
                 except Exception:
                     self._send(503, "unready\n", "text/plain; charset=utf-8")
                     return
@@ -430,8 +429,7 @@ def handler_for(status):
                 db = build_sample_db() if sample else None
                 try:
                     if db is None:
-                        prepare_storage(status.settings)
-                        db = connect(status.settings.db)
+                        db = report_connection(status.settings.db)
                     if path == "/api/providers":
                         configured = () if sample else configured_accounts(status.settings)
                         self._send(200, _json(dict(
@@ -759,8 +757,7 @@ def handler_for(status):
         def _open_ledger(self, sample):
             if sample:
                 return build_sample_db()
-            prepare_storage(status.settings)
-            return connect(status.settings.db)
+            return report_connection(status.settings.db)
 
         def _compare_post(self):
             query = parse_qs(urlsplit(self.path).query)
@@ -1210,7 +1207,7 @@ def handler_for(status):
 
 
 def serve(settings, *, once=False):
-    prepare_storage(settings)
+    ready(settings)
     status = Status(settings)
     worker = threading.Thread(target=status.loop, name="alpholio-sync", daemon=True)
     worker.start()

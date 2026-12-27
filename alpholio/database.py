@@ -226,11 +226,27 @@ CREATE TABLE IF NOT EXISTS strategy_presets(
 """)
 
 
+SCHEMA_VERSION = 1
+
+
 def connect(path):
     db = sqlite3.connect(path)
     db.execute("PRAGMA foreign_keys=ON")
-    db.executescript(SCHEMA)
-    migrate(db)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        db.close()
+        raise ValueError("Ledger schema is newer than this Alpholio version")
+    if version < SCHEMA_VERSION:
+        try:
+            db.executescript(SCHEMA)
+            migrate(db)
+            from alpholio.transfers import reconcile_transfers
+            with db:
+                reconcile_transfers(db)
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        except Exception:
+            db.close()
+            raise
     return db
 
 
@@ -239,7 +255,22 @@ def readonly_connect(path):
     target = Path(path)
     if not target.is_file():
         return None
-    return sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)
+    db = sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def report_connection(path):
+    """Hold a consistent snapshot across all queries in one report."""
+    db = readonly_connect(path)
+    if db is None:
+        db = connect(":memory:")
+        db.execute("PRAGMA query_only=ON")
+    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        db.close()
+        raise ValueError("Ledger schema mismatch. Start the current server to migrate before reporting.")
+    db.execute("BEGIN")
+    return db
 
 
 def _check_unidentified_rows(db, account, batch):

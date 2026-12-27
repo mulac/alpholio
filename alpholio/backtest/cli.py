@@ -6,8 +6,7 @@ from pathlib import Path
 
 from alpholio.backtest.engine import parse_weights, run
 from alpholio.backtest.prices import resolve_prices
-from alpholio.database import connect
-from alpholio.sync import prepare_storage
+from alpholio.database import report_connection
 
 
 def add_parser(commands):
@@ -27,10 +26,9 @@ def add_parser(commands):
 
 
 def run_cli(settings, args):
-    prepare_storage(settings)
     weights = parse_weights(args.weights)
     symbols = tuple(dict.fromkeys([*weights, args.benchmark.upper(), "CASH"]))
-    db = connect(settings.db)
+    db = report_connection(settings.db)
     try:
         prices, source = resolve_prices(symbols=symbols, csv_path=args.prices, cache_path=args.cache,
                              live=args.live, db=db)
