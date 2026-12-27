@@ -1,7 +1,7 @@
 """Replay ledger cash flows against allocation strategies and price series."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
@@ -21,7 +21,7 @@ from alpholio.macro import (
     realised_cpi,
 )
 from alpholio.backtest.prices import PriceError, calendar, close_on_or_before
-from alpholio.database import number
+from alpholio.database import number, utc
 from alpholio.flows import BASE
 from alpholio.inputs import parse_finite_decimal
 from alpholio.ledger import breakdown, cash_flows
@@ -650,16 +650,23 @@ def _with_drawdown(series):
     return out
 
 
-def snapshot_portfolio_value(db, *, brokers_only=True, provider=None, account=None):
-    """Latest GBP snapshot totals. Broker accounts are the invested portfolio."""
+def snapshot_portfolio_value(db, *, brokers_only=True, provider=None, account=None, as_of=None):
+    """Select observations through the requested London day, never later."""
+    cutoff = None
+    if as_of is not None and as_of < date.max:
+        cutoff = utc(datetime.combine(as_of + timedelta(days=1), datetime.min.time(), LONDON))
     provider, account = _normalise_filter(provider, account)
     rows = db.execute("""
         SELECT a.provider, a.label, s.observed_at, s.currency, s.total, s.cash, s.investments
         FROM accounts a
-        JOIN snapshots s ON s.account=a.id AND s.observed_at=(
-            SELECT max(observed_at) FROM snapshots WHERE account=a.id)
+        LEFT JOIN snapshots s ON s.account=a.id AND s.observed_at=(
+            SELECT max(observed_at) FROM snapshots WHERE account=a.id
+            AND (:cutoff IS NULL OR observed_at < :cutoff))
+        WHERE s.run IS NOT NULL OR EXISTS (
+            SELECT 1 FROM events WHERE account=a.id
+            AND (:cutoff IS NULL OR occurred_at < :cutoff))
         ORDER BY a.provider, a.label
-    """).fetchall()
+    """, {"cutoff": cutoff}).fetchall()
     total = ZERO
     cash = ZERO
     observed = None
@@ -689,8 +696,13 @@ def snapshot_portfolio_value(db, *, brokers_only=True, provider=None, account=No
 
 def actual_portfolio_book(db, flows, *, as_of=None, provider=None, account=None):
     """Actual money-weighted result from live snapshots and the same funding flows."""
-    snap = snapshot_portfolio_value(db, provider=provider, account=account)
-    eligible = [item for item in flows if as_of is None or item["day"] <= as_of]
+    snap = snapshot_portfolio_value(db, provider=provider, account=account, as_of=as_of)
+    terminal_day = as_of or (_day(snap["observed_at"]) if snap["observed_at"] else None)
+    for row in snap["accounts"]:
+        row["age_days"] = (terminal_day - _day(row["observed_at"])).days
+    incomplete = (snap["incomplete"] or not snap["accounts"]
+                  or any(row["age_days"] for row in snap["accounts"]))
+    eligible = [item for item in flows if terminal_day and item["day"] <= terminal_day]
     investor = []
     contributed = ZERO
     for item in eligible:
@@ -699,27 +711,21 @@ def actual_portfolio_book(db, flows, *, as_of=None, provider=None, account=None)
             continue
         contributed += delta
         investor.append((item["day"], -delta))
-    terminal = snap["value"]
-    terminal_day = as_of
-    if snap["observed_at"]:
-        observed_day = _day(snap["observed_at"])
-        terminal_day = observed_day if terminal_day is None else min(terminal_day, observed_day)
-        if as_of is None:
-            terminal_day = observed_day
-    if terminal_day is None:
-        terminal_day = max((item["day"] for item in eligible), default=date.today())
-    if terminal > 0:
+    terminal = None if incomplete else snap["value"]
+    if incomplete:
+        investor = []
+    else:
         investor.append((terminal_day, terminal))
     rate = xirr(investor) if investor else None
     metrics = dict(
         terminal_value=number(terminal),
         net_contributions=number(contributed),
-        net_profit=number(terminal - contributed),
+        net_profit=None if incomplete else number(terminal - contributed),
         xirr=None if rate is None else number(rate),
         twr=None,
         max_drawdown=None,
-        cash=number(snap["cash"]),
-        incomplete=snap["incomplete"] or not snap["accounts"],
+        cash=None if incomplete else number(snap["cash"]),
+        incomplete=incomplete,
         observed_at=snap["observed_at"],
     )
     return dict(
@@ -728,7 +734,7 @@ def actual_portfolio_book(db, flows, *, as_of=None, provider=None, account=None)
         metrics=metrics,
         series=[],
         holdings={},
-        cash=number(snap["cash"]),
+        cash=None if incomplete else number(snap["cash"]),
         accounts=snap["accounts"],
         investor=investor,
         terminal_day=terminal_day,
@@ -826,7 +832,9 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
     warnings.extend((first_sim or {}).get("warnings") or [])
     if price_source == "fixture":
         warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
-    actual = actual_portfolio_book(db, flows, as_of=as_of, provider=provider, account=account)
+    actual = actual_portfolio_book(db, flows, as_of=valuation_day, provider=provider, account=account)
+    if actual["metrics"]["incomplete"]:
+        warnings.append(f"Actual portfolio unavailable. Need a GBP snapshot for each broker on {valuation_day}.")
     actual = attach_real_book(actual, cpi, snapshot=macro_snapshot, as_of=valuation_day)
     realised = None
     if books and books[0]["series"]:
@@ -966,7 +974,9 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
     warnings.extend(left.get("warnings") or [])
     if price_source == "fixture":
         warnings.append("Using last-resort fixture prices. Refresh market data for live daily closes.")
-    actual = actual_portfolio_book(db, flows, as_of=as_of, provider=provider, account=account)
+    actual = actual_portfolio_book(db, flows, as_of=valuation_day, provider=provider, account=account)
+    if actual["metrics"]["incomplete"]:
+        warnings.append(f"Actual portfolio unavailable. Need a GBP snapshot for each broker on {valuation_day}.")
     actual = attach_real_book(actual, None if use_cpih else cpi, snapshot=macro_snapshot,
                               as_of=valuation_day)
     comparison = dict(
