@@ -10,7 +10,6 @@ from pathlib import Path
 from alpholio.backtest.engine import compare_strategies
 from alpholio.backtest.prices import load_fixture
 from alpholio.backtest.yearly import (
-    CALENDAR_YEARS,
     calendar_year_return,
     drawdown_stats,
     year_label,
@@ -34,13 +33,13 @@ class YearlyMathTests(unittest.TestCase):
 
     def test_calendar_years_cover_requested_labels(self):
         payload = yearly_analytics(self.compared, snapshot=self.snapshot)
-        self.assertEqual(payload["calendar_years"], list(CALENDAR_YEARS))
+        self.assertEqual(payload["calendar_years"], [2024, 2025, 2026])
         self.assertIn("2026 YTD", payload["years"])
         self.assertEqual(len(payload["strategies"]), 5)
         vwrl = next(item for item in payload["strategies"] if item["name"] == "100% VWRL")
         by_year = {row["year"]: row for row in vwrl["calendar_returns"]}
-        self.assertFalse(by_year[2020]["available"])
-        self.assertFalse(by_year[2023]["available"])
+        self.assertNotIn(2020, by_year)
+        self.assertNotIn(2023, by_year)
         self.assertTrue(by_year[2024]["available"])
         self.assertTrue(by_year[2025]["available"])
         self.assertTrue(by_year[2026]["available"])
@@ -52,7 +51,7 @@ class YearlyMathTests(unittest.TestCase):
         self.assertTrue(by_year[2026]["partial"])
         self.assertEqual(by_year[2024]["start_date"][:4], "2024")
         self.assertEqual(by_year[2026]["end_date"][:4], "2026")
-        self.assertEqual(payload["years"][4:], ["2024", "2025", "2026 YTD"])
+        self.assertEqual(payload["years"], ["2024", "2025", "2026 YTD"])
         self.assertIsNotNone(by_year[2024]["nominal"])
         self.assertIsNotNone(by_year[2024]["real"])
         self.assertGreater(Decimal(by_year[2024]["nominal"]), Decimal("0"))
@@ -87,6 +86,23 @@ class YearlyMathTests(unittest.TestCase):
         year_2026 = calendar_year_return(series, 2026, as_of=date(2026, 1, 2))
         self.assertEqual(year_2026["label"], "2026 YTD")
         self.assertTrue(year_2026["partial"])
+
+    def test_year_range_follows_history_and_cutoff(self):
+        series = [
+            dict(date="2019-12-31", index="100"),
+            dict(date="2026-12-31", index="150"),
+            dict(date="2027-01-04", index="165"),
+            dict(date="2027-01-05", index="50"),
+        ]
+        payload = yearly_analytics(dict(as_of="2027-01-04", strategies=[dict(series=series)]))
+        self.assertEqual(payload["calendar_years"], list(range(2019, 2028)))
+        self.assertEqual(payload["years"][-2:], ["2026 (from Dec)", "2027 YTD"])
+        book = payload["strategies"][0]
+        self.assertFalse(book["calendar_returns"][1]["available"])
+        self.assertIsNone(book["calendar_returns"][-2]["nominal"])
+        self.assertEqual(book["calendar_returns"][-1]["nominal"], "0.1")
+        self.assertEqual(book["max_drawdown"], "0")
+        self.assertEqual(book["risk"]["observations"], 2)
 
     def test_drawdown_recovery_days_are_non_negative_when_recovered(self):
         series = self.compared["strategies"][2]["series"]
@@ -134,7 +150,7 @@ class YearlyHttpTests(unittest.TestCase):
         self.assertIn("100% VWRL", names)
         self.assertIn("BoE Cash", names)
         first = body["strategies"][0]
-        self.assertEqual(len(first["calendar_returns"]), 7)
+        self.assertEqual(len(first["calendar_returns"]), 3)
         self.assertTrue(first["underwater"])
         labels = {row["year"]: row for row in first["calendar_returns"]}
         self.assertIn("label", labels[2024])
