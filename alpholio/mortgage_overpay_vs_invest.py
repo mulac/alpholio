@@ -482,10 +482,9 @@ def _growth(option: InvestmentOption) -> _Growth:
     gross = option.expected_annual_return_pct / HUNDRED
     dividend = option.dividend_yield_pct / HUNDRED
     fee = option.annual_fee_pct / HUNDRED
-    price_factor = ONE + gross - dividend
-    monthly_price = (
-        price_factor ** (ONE / TWELVE) - ONE if price_factor > ZERO else -ONE
-    )
+    # Split the same total growth factor into price and dividend components.
+    monthly_total = (ONE + gross) ** (ONE / TWELVE) - ONE
+    monthly_price = monthly_total - dividend / TWELVE
     div_tax = (
         option.dividend_tax_rate_pct / HUNDRED if option.wrapper == "gia" else ZERO
     )

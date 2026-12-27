@@ -246,6 +246,14 @@ class SimulationTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_isa_total_return_does_not_depend_on_dividend_split(self):
+        for yield_pct in (0, 2, 5):
+            option = InvestmentOption("isa", 5, annual_fee_pct=0, dividend_yield_pct=yield_pct)
+            result = compare_overpay_vs_invest(
+                terms(), option, lump_sum_gbp=10000, horizon_months=13
+            )
+            self.assertEqual(result.invest_gross_value_gbp, D("10500.00"))
+
     def compare(
         self, wrapper: str = "isa", ret: str = "7", **kw: Any
     ) -> OverpayVsInvestComparison:
