@@ -16,7 +16,7 @@ GIA_PROVIDERS = frozenset({"trading212", "ibkr"})
 
 LEDGER_COLUMNS = (
     "tax_year", "account_type", "occurred_at", "provider", "label", "flow_type", "kind",
-    "amount", "currency", "amount_base", "fx_to_base", "instrument", "quantity",
+    "amount", "currency", "amount_base", "fx_to_base", "fx_target", "reported_fx_rate", "reported_fx_target", "instrument", "quantity",
     "description", "category", "external_id",
 )
 POSITION_COLUMNS = (
@@ -30,6 +30,8 @@ def _flow_day(stamp):
 
 
 def account_type(provider, label):
+    if (label or "").lower() in {"sipp", "lisa", "jisa", "cash_isa"}:
+        return label.lower()
     if is_isa_account(provider, label):
         return "isa"
     if provider in GIA_PROVIDERS:
@@ -55,8 +57,6 @@ def _empty_bucket():
 def _is_fx_fee(flow):
     kind = flow.get("flow_type")
     text = f"{flow.get('kind') or ''} {flow.get('description') or ''} {flow.get('category') or ''}".lower()
-    if kind == "fx":
-        return True
     if kind == "fee" and any(token in text for token in ("fx", "forex", "currency conversion", "fx fee")):
         return True
     return False
@@ -79,8 +79,8 @@ def _add_flow(bucket, flow):
         bucket["interest"] += amount
         bucket["inflows"] += amount if amount > 0 else ZERO
     elif _is_fx_fee(flow):
-        bucket["fx_fees"] += abs(amount)
-        bucket["outflows"] += abs(amount)
+        bucket["fx_fees"] -= amount
+        bucket["outflows"] -= amount
     elif kind == "fee":
         bucket["fees"] += abs(amount)
         bucket["outflows"] += abs(amount)
@@ -105,6 +105,7 @@ def tax_summary(db, *, as_of=None):
     """Per UK tax year totals, split into ISA (sheltered) and GIA/IBKR (taxable)."""
     as_of = as_of or london_today()
     years = {}
+    missing_fx = []
     for flow in cash_flows(db):
         if flow.get("excluded"):
             continue
@@ -122,6 +123,8 @@ def tax_summary(db, *, as_of=None):
         kind = account_type(flow.get("provider"), flow.get("label"))
         if kind not in {"isa", "gia"}:
             continue
+        if flow["amount_base"] is None and flow["flow_type"] not in {"fx", "buy", "corporate_action"}:
+            missing_fx.append(dict(id=flow["id"], currency=flow["currency"], tax_year=label))
         _add_flow(slot[kind], flow)
         if kind == "isa" and not is_isa_inflow(flow):
             # Keep ISA contributions aligned with the Planning allowance: subscriptions only.
@@ -155,7 +158,7 @@ def tax_summary(db, *, as_of=None):
         tax_schedule=(serialise_schedule(current_label)
                       if current_label in {"2024/25", "2025/26", "2026/27"} else None),
         tax_schedules=serialise_schedules(("2024/25", "2025/26", "2026/27")),
-        years=ordered,
+        years=ordered, complete=not missing_fx, missing_fx=missing_fx,
     )
 
 
