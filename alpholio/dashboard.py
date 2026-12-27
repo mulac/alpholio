@@ -262,7 +262,7 @@ details.quiet summary{cursor:pointer;font-weight:600}
         <button type="button" class="secondary" id="save-preset">Save preset</button>
         <a class="export-link" id="export-json" href="/api/export/backtest.json">Export JSON</a>
       </div>
-      <div id="backtest-status" class="muted">Uses offline fixture prices unless PRICE_SERIES is configured.</div>
+      <div id="backtest-status" class="muted">Refresh market data or supply a GBP total-return CSV for personal reports.</div>
       <div id="metrics" class="grid"></div>
       <div id="compare"></div>
       <h3>Underwater drawdown</h3>
@@ -835,7 +835,7 @@ async function runBacktest(ev){
       ? ("Official ONS CPIH as of "+body.inflation_as_of+". Later months hold that index flat.")
       : "Official ONS CPIH. Later months hold the last published index.";
   }
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" using "+body.currency+" prices · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+(realOn?" · real terms"+(body.inflation_as_of?" · CPIH as of "+body.inflation_as_of:""):"");
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" using "+body.currency+" prices · source "+(body.price_source||"unavailable")+(body.price_source==="fixture"?" (demonstration only)":"")+(realOn?" · real terms"+(body.inflation_as_of?" · CPIH as of "+body.inflation_as_of:""):"");
   const m = body.strategy.metrics;
   document.getElementById("metrics").innerHTML = [
     ["Terminal value", gbp(realOn?m.real_terminal_value:m.terminal_value)],
@@ -1200,7 +1200,7 @@ async function runCompare(){
   if(!res.ok){ setCompareBusy(false); status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
   showAsOfWarning(body);
   setCompareBusy(false);
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"fixture")+(body.price_source==="fixture"?" (last-resort fixture)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"unavailable")+(body.price_source==="fixture"?" (demonstration only)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
   const books = body.strategies.concat(body.actual_portfolio ? [body.actual_portfolio] : []);
   const names = body.strategies.map(s=>s.name);
   const colors = compareColors();
@@ -1241,7 +1241,7 @@ async function loadYearly(strategies){
   });
   const body = await res.json();
   if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Yearly analytics failed")+"</span>"; return; }
-  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"fixture");
+  status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"unavailable");
   const years = body.calendar_years || [];
   const books = body.strategies || [];
   const labels = years.map((year, index)=>{
@@ -1722,7 +1722,7 @@ async function loadMarketStatus(){
     const tickers = (data.tickers||[]).filter(t=>t.row_count).slice(0,4)
       .map(t=>t.ticker+" "+(t.first_date||"?")+"→"+(t.last_date||"?")+" · "+t.row_count+" rows").join(" · ");
     const source = data.price_source || data.source || "fixture";
-    el.textContent = source+(source==="fixture"?" · last-resort fixture":"")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
+    el.textContent = source+(source==="fixture"?" · demonstration only":"")+" · "+(tickers||"no cached rows")+(data.last_refresh?" · refreshed "+data.last_refresh:"");
     const line = macroLine(data.macro);
     if(macroEl) macroEl.textContent = line;
     if(planningEl) planningEl.textContent = line;

@@ -48,3 +48,38 @@ class PriceEvidenceTests(unittest.TestCase):
         )
         with self.assertRaises(PriceError):
             resolve_prices(symbols=["VWRL"], db=db)
+
+    def test_quote_revision_replaces_the_whole_adjusted_history(self):
+        from alpholio.database import connect
+        from alpholio.market.cache import save_sqlite_prices
+        from datetime import date
+
+        db = connect(":memory:")
+        self.addCleanup(db.close)
+        item = dict(
+            currency="GBP",
+            kind="total_return",
+            quoted_currency="GBp",
+            closes={"2026-01-01": 100, "2026-01-02": 102},
+        )
+        save_sqlite_prices(db, {"A": item, "B": item}, source="yahoo")
+        save_sqlite_prices(
+            db, {"A": dict(item, closes={"2026-01-02": 51})}, source="yahoo"
+        )
+        quotes, _ = resolve_prices(symbols=["A", "B"], db=db)
+        self.assertEqual(quotes["A"]["closes"], {date(2026, 1, 2): 51})
+        self.assertEqual(quotes["A"]["quoted_currency"], "GBp")
+        self.assertEqual(len(quotes["B"]["closes"]), 2)
+
+    def test_demo_prices_cannot_be_relabelled_via_cache(self):
+        from alpholio.database import connect
+        from alpholio.backtest.prices import load_fixture, save_cache
+        from alpholio.market.cache import save_sqlite_prices
+
+        db = connect(":memory:")
+        self.addCleanup(db.close)
+        fixture = load_fixture(["VWRL"])
+        with self.assertRaises(PriceError):
+            save_sqlite_prices(db, fixture, source="yahoo")
+        with TemporaryDirectory() as dest, self.assertRaises(PriceError):
+            save_cache(Path(dest) / "demo.json", fixture)
