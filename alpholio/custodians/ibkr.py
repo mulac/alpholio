@@ -310,7 +310,12 @@ def derived_id(row):
     fields = ("conid", "symbol", "dateTime", "date", "tradeDate", "quantity", "netCash",
               "amount", "cashTransfer", "buySell", "transactionType", "type", "direction",
               "currency")
-    return "derived:" + "|".join((row.get(field) or "").strip() for field in fields)
+    values = [(row.get(field) or "").strip() for field in fields]
+    if not any(values[2:5]):
+        values[2] = when(row)
+    if any("|" in value for value in values):
+        raise FlexError("Ambiguous unidentified row. Include a broker transaction ID")
+    return "derived:" + "|".join(values)
 
 
 def event(row, base, zone):
@@ -412,9 +417,17 @@ def parse(body, *, account_id=None, timezone="Europe/London", cursor=None):
     if cash == 0 and total == 0 and any(item.value != 0 for item in positions):
         raise FlexError(EMPTY_NAV)
     events = []
-    for section, tag in [("Trades", "Trade"), ("CashTransactions", "CashTransaction")]:
+    for section, tag in (("Trades", "Trade"), ("CashTransactions", "CashTransaction"),
+                         ("CorporateActions", "CorporateAction"), ("Transfers", "Transfer")):
+        if section in ("CorporateActions", "Transfers"):
+            if len(statement.findall(section)) > 1:
+                raise FlexError("Duplicate movement section")
+            if statement.find(section) is None:
+                continue
         rows = statement.find(section)
         if rows is None or any(row.tag != tag for row in rows):
+            if section in ("CorporateActions", "Transfers"):
+                raise FlexError("Unexpected movement row")
             raise FlexError("Include both execution and cash history sections (tick Trades and "
                             "Cash Transactions in the Flex query)")
         kept = list(rows)
@@ -435,12 +448,6 @@ def parse(body, *, account_id=None, timezone="Europe/London", cursor=None):
                     item = item.model_copy(update=dict(external_id=f"{item.external_id}#{n + 1}"))
             numbered.append(item)
         events.extend(numbered)
-
-    for section, tag in [("CorporateActions", "CorporateAction"), ("Transfers", "Transfer")]:
-        for row in statement.findall("./" + section + "/*"):
-            if row.tag != tag:
-                raise FlexError("Unexpected movement row")
-            events.append(event(row, base, zone))
 
     snapshot = Snapshot(
         observed_at=datetime.combine(end, wall_time.max, zone), currency=base, total=total,

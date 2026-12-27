@@ -235,6 +235,20 @@ def readonly_connect(path):
     return sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)
 
 
+def _check_unidentified_rows(db, account, batch):
+    """A restated anonymous movement must not silently become an extra event."""
+    start, end = batch.statement_period
+    zone = batch.snapshot.observed_at.tzinfo
+    incoming = {event.external_id for event in batch.events}
+    for identity, stamp in db.execute(
+        "SELECT external_id,occurred_at FROM events WHERE account=? AND external_id LIKE '%:derived:%'",
+        (account,),
+    ):
+        day = datetime.fromisoformat(stamp).astimezone(zone).date()
+        if start <= day <= end and identity not in incoming:
+            raise ValueError("Unidentified IBKR history changed. Reconcile the overlapping statement")
+
+
 def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
     """Caller owns the transaction. Never rebind a label or overwrite a newer sync."""
     db.execute("INSERT INTO accounts(provider,label,external_id) VALUES(?,?,?) "
@@ -252,6 +266,8 @@ def save(db: sqlite3.Connection, run: int, key: tuple, batch: Batch, previous):
 
     if batch.statement_period:
         start, end = batch.statement_period
+        if key[0] == "ibkr":
+            _check_unidentified_rows(db, account, batch)
         db.execute("INSERT INTO statement_periods VALUES(?,?,?,?)",
                    (run, account, start.isoformat(), end.isoformat()))
 

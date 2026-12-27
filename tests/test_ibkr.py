@@ -422,3 +422,27 @@ class OptionsAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM posted_events").fetchone(), counts)
         self.assertEqual(self.db.execute("SELECT count(*) FROM snapshots").fetchone(), (1,))
         self.assertEqual(counts[0], len(parse(OPTIONS).events))
+
+
+class MovementReplayTests(unittest.TestCase):
+    def test_unnumbered_movements_preserve_multiplicity_and_reject_restatements(self):
+        db = connect(":memory:")
+        self.addCleanup(db.close)
+        transfer = b'<Transfer direction="IN" date="20250102" currency="GBP" cashTransfer="50"/>'
+        action = b'<CorporateAction date="20250103" type="FS" currency="GBP" conid="12" quantity="1"/>'
+        other = b'<Transfer direction="IN" date="20250104" currency="GBP" cashTransfer="2"/>'
+
+        def ingest(transfers):
+            data = REPORT.replace(b"</CorporateActions>", action * 2 + b"</CorporateActions>"
+                                  b"<Transfers>" + transfers + b"</Transfers>")
+            broker = InteractiveBrokers("test")
+            broker.sync = lambda cursor: parse(data)
+            sync(db, broker)
+
+        ingest(transfer * 2 + other)
+        ingest(other + transfer * 2)
+        self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='transfer:in'").fetchone(), (3,))
+        self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='corporate_action:FS'").fetchone(), (3,))
+        with self.assertRaisesRegex(ValueError, "Reconcile"):
+            ingest(other + transfer.replace(b'"50"', b'"51"') * 2)
+        self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='transfer:in'").fetchone(), (3,))
