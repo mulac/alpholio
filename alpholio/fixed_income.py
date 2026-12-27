@@ -55,7 +55,7 @@ from __future__ import annotations
 
 import calendar
 from collections.abc import Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Literal
@@ -567,25 +567,8 @@ def build_gilt_ladder(
         analytics: list[BondAnalytics] = []
         payout_per_cost: list[Decimal] = []
         for c in ordered:
-            unit = GiltSpec(
-                isin_or_code=c.isin_or_code,
-                name=c.name,
-                coupon_rate_pct=c.coupon_rate_pct,
-                maturity_date=c.maturity_date,
-                clean_price_per_100=c.clean_price_per_100,
-                face_value_gbp=unit_face,
-                payments_per_year=c.payments_per_year,
-                is_uk_gilt=c.is_uk_gilt,
-                is_index_linked=c.is_index_linked,
-                index_ratio=c.index_ratio,
-            )
-            a = price_and_risk(
-                unit,
-                settlement,
-                marginal_income_tax_pct,
-                cgt_rate_pct,
-                psa_remaining_gbp,
-            )
+            unit = replace(c, face_value_gbp=unit_face)
+            a = price_and_risk(unit, settlement, marginal_income_tax_pct, cgt_rate_pct)
             analytics.append(a)
             last = a.cashflows[-1]
             payout_per_cost.append(
@@ -601,9 +584,32 @@ def build_gilt_ladder(
             )
             costs = [per_rung_payout / p for p in payout_per_cost]
 
+        # Size gross coupons first. Simultaneous coupons share any residual
+        # allowance pro rata, independently of the input order.
+        psa = _non_negative(_dec(psa_remaining_gbp, "psa_remaining_gbp"), "psa_remaining_gbp")
+        tax_rate = _dec(marginal_income_tax_pct, "marginal_income_tax_pct") / 100
+        ratios = [cost / a.total_cost_gbp for cost, a in zip(costs, analytics, strict=True)]
+        coupons: dict[date, Decimal] = {}
+        for a, ratio in zip(analytics, ratios, strict=True):
+            for cf in a.cashflows:
+                coupons[cf.payment_date] = coupons.get(cf.payment_date, Decimal(0)) + cf.coupon_gbp * ratio
+        remaining: dict[int, Decimal] = {}
+        rates: dict[date, Decimal] = {}
+        for day, coupon in sorted(coupons.items()):
+            year = _tax_year_start(day)
+            available = remaining.get(year, psa)
+            used = min(coupon, available)
+            remaining[year] = available - used
+            rates[day] = tax_rate * (coupon - used) / coupon if coupon else Decimal(0)
+
         rungs: list[LadderRung] = []
-        for c, a, cost in zip(ordered, analytics, costs, strict=True):
-            ratio = cost / a.total_cost_gbp
+        for c, a, cost, ratio in zip(ordered, analytics, costs, ratios, strict=True):
+            taxes = [cf.coupon_gbp * ratio * rates[cf.payment_date] for cf in a.cashflows]
+            taxes[-1] += a.cgt_on_pull_to_par_gbp * ratio
+            net = [(cf.coupon_gbp + cf.redemption_gbp) * ratio - tax
+                   for cf, tax in zip(a.cashflows, taxes, strict=True)]
+            after_tax = _solve_yield(net, [cf.years_from_settlement for cf in a.cashflows],
+                                     cost, c.payments_per_year)
             last = a.cashflows[-1]
             rungs.append(
                 LadderRung(
@@ -618,9 +624,9 @@ def build_gilt_ladder(
                         (last.coupon_gbp + last.redemption_gbp) * ratio
                     ),
                     coupon_income_gbp=+(a.total_coupon_gbp * ratio),
-                    tax_gbp=+(a.total_tax_gbp * ratio),
+                    tax_gbp=sum(taxes, Decimal(0)),
                     ytm_pct=a.ytm_pct,
-                    after_tax_ytm_pct=a.after_tax_ytm_pct,
+                    after_tax_ytm_pct=after_tax * 100,
                     modified_duration_years=a.modified_duration_years,
                 )
             )

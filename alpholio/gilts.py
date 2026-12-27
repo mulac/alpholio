@@ -211,16 +211,30 @@ def _r(value, places=4):
     return number(Decimal(f"{value:.{places}f}"))
 
 
-def _tax_equivalent_rate(gilt_eff, tax_rate, psa_gbp, principal_gbp):
-    """Gross savings rate needed to match gilt_eff after tax."""
-    if tax_rate <= 0:
+def _savings(principal, rate, years, tax_rate, psa):
+    balance, tax_paid = principal, 0.0
+    for _ in range(years):
+        interest = balance * rate
+        tax = tax_rate * max(interest - psa, 0.0)
+        balance += interest - tax
+        tax_paid += tax
+    return balance, tax_paid
+
+
+def _tax_equivalent_rate(gilt_eff, tax_rate, psa, principal, years):
+    """Match terminal wealth, including the fixed annual allowance."""
+    if gilt_eff <= 0:
         return gilt_eff
-    if psa_gbp <= 0 or principal_gbp <= 0:
-        return gilt_eff / (1.0 - tax_rate)
-    psa_yield = psa_gbp / principal_gbp
-    if gilt_eff <= psa_yield:
-        return gilt_eff
-    return (gilt_eff - tax_rate * psa_yield) / (1.0 - tax_rate)
+    low, high = gilt_eff, gilt_eff / (1.0 - tax_rate)
+    target = principal * (1.0 + gilt_eff) ** years
+    for _ in range(60):
+        mid = (low + high) / 2
+        balance, _ = _savings(principal, mid, years, tax_rate, psa)
+        if balance < target:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2
 
 
 def gilt_comparison(
@@ -279,14 +293,7 @@ def gilt_comparison(
         gilt_eff = math.exp(y_cc) - 1.0
         gilt_terminal = p * math.exp(y_cc * years)
 
-        w_sav = p
-        tax_paid = 0.0
-        for _ in range(years):
-            interest = w_sav * cash_rate
-            tax = tax_rate * max(interest - effective_psa, 0.0)
-            tax_paid += tax
-            w_sav += interest - tax
-
+        w_sav, tax_paid = _savings(p, cash_rate, years, tax_rate, effective_psa)
         w_sav_marg = p * ((1.0 + cash_rate * (1.0 - tax_rate)) ** years)
 
         sav_net_ann = (w_sav / p) ** (1.0 / years) - 1.0
@@ -297,7 +304,7 @@ def gilt_comparison(
         gilt_real_ann = (1.0 + gilt_net_ann) / (1.0 + infl_yoy) - 1.0
         sav_marg_real_ann = (1.0 + sav_marg_ann) / (1.0 + infl_yoy) - 1.0
 
-        tax_eq_rate = _tax_equivalent_rate(gilt_eff, tax_rate, effective_psa, p)
+        tax_eq_rate = _tax_equivalent_rate(gilt_eff, tax_rate, effective_psa, p, years)
         tax_eq_marginal = gilt_eff / (1.0 - tax_rate) if tax_rate < 1.0 else gilt_eff
 
         horizons.append(dict(
@@ -308,7 +315,7 @@ def gilt_comparison(
             savings_gross_rate_pct=_r(cash_rate * 100.0, 4),
             savings_after_tax_yield_pct=_r(sav_net_ann * 100.0, 4),
             savings_marginal_after_tax_pct=_r(sav_marg_ann * 100.0, 4),
-            tax_equivalent_savings_rate_pct=_r(tax_eq_rate * 100.0, 4),
+            tax_equivalent_savings_rate_pct=_r(tax_eq_rate * 100.0, 8),
             tax_equivalent_marginal_rate_pct=_r(tax_eq_marginal * 100.0, 4),
             gilt_terminal_gbp=_r(gilt_terminal, 2),
             savings_terminal_gbp=_r(w_sav, 2),
