@@ -5,7 +5,7 @@ from decimal import Decimal
 from alpholio.database import number
 from alpholio.export import csv_bytes
 from alpholio.ledger import account_wrapper, cash_flows, current_positions
-from alpholio.planning import ISA_ALLOWANCE, is_isa_inflow, london_today, uk_tax_year
+from alpholio.planning import ISA_ALLOWANCE, IsaUnavailable, isa_subscriptions, london_today, uk_tax_year
 from alpholio.uk_tax import SCHEDULES, serialise_schedule, serialise_schedules, uk_date
 
 ZERO = Decimal(0)
@@ -70,15 +70,23 @@ def _add_flow(bucket, flow):
         bucket["disposal_count"] += 1
 
 
-def _serialise_bucket(bucket, *, isa=False):
-    payload = {key: number(value) if not isinstance(value, int) else value
-               for key, value in bucket.items()}
-    if isa:
-        remaining = ISA_ALLOWANCE - bucket["contributions"]
-        payload["allowance"] = number(ISA_ALLOWANCE)
-        payload["remaining"] = number(remaining if remaining > 0 else ZERO)
-        payload["oversubscribed"] = bucket["contributions"] > ISA_ALLOWANCE
-        payload["headroom"] = payload["remaining"]
+def _serialise_bucket(bucket):
+    return {key: number(value) if not isinstance(value, int) else value
+            for key, value in bucket.items()}
+
+
+def _isa_bucket(bucket, flows):
+    payload = _serialise_bucket(bucket)
+    payload["allowance"] = number(ISA_ALLOWANCE)
+    try:
+        total, _ = isa_subscriptions(flows)
+    except IsaUnavailable as exc:
+        payload.update(contributions=None, remaining=None, headroom=None,
+                       oversubscribed=None, error=str(exc))
+    else:
+        remaining = number(max(ZERO, ISA_ALLOWANCE - total))
+        payload.update(contributions=number(total), remaining=remaining, headroom=remaining,
+                       oversubscribed=total > ISA_ALLOWANCE)
     return payload
 
 
@@ -99,9 +107,10 @@ def tax_summary(db, *, as_of=None):
             tax_year=label,
             start=start.isoformat(),
             end=end.isoformat(),
-            isa=_empty_bucket(),
+            flows=[], isa=_empty_bucket(),
             gia=_empty_bucket(),
         ))
+        slot["flows"].append(flow)
         kind = flow["account_wrapper"]
         if kind == "unclassified":
             unclassified.add((flow["provider"], flow["label"]))
@@ -110,12 +119,6 @@ def tax_summary(db, *, as_of=None):
         if flow["amount_base"] is None and flow["flow_type"] not in {"fx", "buy", "corporate_action"}:
             missing_fx.append(dict(id=flow["id"], currency=flow["currency"], tax_year=label))
         _add_flow(slot[kind], flow)
-        if kind == "isa" and not is_isa_inflow(flow):
-            # Keep ISA contributions aligned with the Planning allowance: subscriptions only.
-            amount = Decimal(flow["amount_base"] or 0)
-            flow_kind = flow.get("flow_type")
-            if flow_kind == "deposit" or (flow_kind == "transfer" and amount > 0):
-                slot["isa"]["contributions"] -= abs(amount)
     ordered = []
     for label in sorted(years):
         slot = years[label]
@@ -123,8 +126,8 @@ def tax_summary(db, *, as_of=None):
             tax_year=slot["tax_year"],
             start=slot["start"],
             end=slot["end"],
-            isa=_serialise_bucket(slot["isa"], isa=True),
-            gia=_serialise_bucket(slot["gia"], isa=False),
+            isa=_isa_bucket(slot["isa"], slot["flows"]),
+            gia=_serialise_bucket(slot["gia"]),
         )
         try:
             year_payload["tax_schedule"] = serialise_schedule(slot["tax_year"])
@@ -142,7 +145,8 @@ def tax_summary(db, *, as_of=None):
         tax_schedule=(serialise_schedule(current_label)
                       if current_label in SCHEDULES else None),
         tax_schedules=serialise_schedules(),
-        years=ordered, complete=not (missing_fx or unclassified), missing_fx=missing_fx,
+        years=ordered, missing_fx=missing_fx,
+        complete=not (missing_fx or unclassified or any("error" in y["isa"] for y in ordered)),
         unclassified_accounts=sorted(unclassified),
     )
 

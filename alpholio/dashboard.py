@@ -1049,6 +1049,7 @@ function renderPlanning(data){
     ["Remaining", gbp(isa.remaining)],
     ["Days left", isa.days_left==null?"—":isa.days_left]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  if(isa.error) document.getElementById("isa-cards").textContent = isa.error;
   document.getElementById("isa-progress-bar").style.width = used.toFixed(1)+"%";
   const pace = data.pace || {};
   document.getElementById("pace-pills").innerHTML = [
@@ -1159,7 +1160,8 @@ async function loadTaxSummary(){
     if(data.complete === false){
       host.innerHTML = "";
       if(status){ status.className = "status-line err"; status.textContent =
-        "Tax totals incomplete. "+(data.unclassified_accounts.length ?
+        "Tax totals incomplete. "+years.map(y=>y.isa.error||"").filter(Boolean).join(" ")+
+          (data.unclassified_accounts.length ?
           "Check account wrappers for "+data.unclassified_accounts.map(a=>a.join("/")).join(", ")+". " : "")+
           (data.missing_fx.length ? "Verify GBP conversion for "+data.missing_fx.length+" ledger entries." : ""); }
       return;

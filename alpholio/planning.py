@@ -39,28 +39,37 @@ def _shift_month(day, months):
     return date(year, month, min(day.day, last))
 
 
-def is_isa_inflow(flow):
-    return (is_isa_account(flow.get("provider"), flow.get("label"))
-            and flow.get("flow_type") in {"deposit", "transfer"}
-            and Decimal(flow["amount"]) > 0)
+class IsaUnavailable(ValueError):
+    """Subscription evidence is insufficient to calculate headroom."""
+
+
+def isa_subscriptions(flows):
+    """Count new adult subscriptions only. A transfer alone cannot prove one."""
+    total = ZERO
+    count = 0
+    for flow in flows:
+        if flow["excluded"] or flow["flow_type"] not in {"deposit", "transfer"}:
+            continue
+        if Decimal(flow["amount"]) <= 0:
+            continue
+        wrapper = flow["account_wrapper"]
+        if wrapper == "unclassified":
+            raise IsaUnavailable("ISA headroom unavailable. Verify the account wrapper.")
+        if wrapper != "lisa" and not is_isa_account(flow["provider"], flow["label"]):
+            continue
+        if flow["flow_type"] == "transfer":
+            raise IsaUnavailable("ISA headroom unavailable. Verify whether the transfer is a subscription.")
+        if flow["amount_base"] is None:
+            raise IsaUnavailable("ISA headroom unavailable. Verify the subscription’s GBP conversion.")
+        total += Decimal(flow["amount_base"])
+        count += 1
+    return total, count
 
 
 def isa_allowance(db, *, as_of=None):
     as_of = as_of or london_today()
     start, end, label = uk_tax_year(as_of)
-    contributed = ZERO
-    rows = []
-    for flow in cash_flows(db, start=start, end=min(as_of, end)):
-        if flow.get("excluded"):
-            continue
-        if not is_isa_inflow(flow):
-            continue
-        if flow["amount_base"] is None:
-            raise ValueError("ISA headroom unavailable. Verify the subscription’s GBP conversion.")
-        amount = Decimal(flow["amount_base"])
-        contributed += amount
-        rows.append(dict(occurred_at=flow["occurred_at"], amount=number(amount),
-                         description=flow.get("description")))
+    contributed, count = isa_subscriptions(cash_flows(db, start=start, end=as_of))
     remaining = ISA_ALLOWANCE - contributed
     used_ratio = contributed / ISA_ALLOWANCE if ISA_ALLOWANCE else ZERO
     days_left = max((end - as_of).days + 1, 0)
@@ -76,7 +85,7 @@ def isa_allowance(db, *, as_of=None):
         used_ratio=number(used_ratio),
         days_left=days_left,
         currency="GBP",
-        contributions=len(rows),
+        contributions=count,
     )
 
 
@@ -150,7 +159,10 @@ def planning_snapshot(db, configured=(), *, as_of=None, sample=False,
     as_of = as_of or london_today()
     wealth = portfolio_value(db, configured)
     pace = contribution_pace(db, as_of=as_of)
-    isa = isa_allowance(db, as_of=as_of)
+    try:
+        isa = isa_allowance(db, as_of=as_of)
+    except IsaUnavailable as exc:
+        isa = dict(error=str(exc), remaining=None, contributed=None, oversubscribed=None)
     default_monthly = pace["avg_12m"] if Decimal(pace["avg_12m"]) > 0 else pace["avg_3m"]
     projection = projection_summary(
         start=wealth["value"], monthly=default_monthly or 0,

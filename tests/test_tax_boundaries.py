@@ -135,3 +135,33 @@ class TaxLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "headroom"):
             isa_allowance(self.db, as_of=day(2))
         self.assertFalse(tax_summary(self.db, as_of=day(2))["complete"])
+
+    def test_shared_adult_allowance_and_uncertain_inflows(self):
+        from alpholio.planning import isa_allowance, planning_snapshot
+
+        for label, kind, currency, expected in (
+            ("lisa", "deposit", "GBP", "19000"),
+            ("jisa", "deposit", "GBP", "20000"),
+            ("family", "deposit", "GBP", None),
+            ("isa", "deposit", "USD", None),
+            ("isa", "transfer", "GBP", None),
+        ):
+            with self.subTest(label=label, kind=kind, currency=currency):
+                db = connect(":memory:")
+                self.addCleanup(db.close)
+                row = event(1, 1000, kind).model_copy(update={"currency": currency})
+                batch = Batch(account="a", raw={"test": "{}"}, events=[row])
+                sync(db, SimpleNamespace(provider="ibkr", label=label, sync=lambda _: batch))
+                summary = tax_summary(db, as_of=day(2))
+                isa = summary["years"][0]["isa"]
+                plan = planning_snapshot(db, as_of=day(2))
+                self.assertEqual(plan["isa"]["remaining"], expected)
+                self.assertEqual(isa["headroom"], expected)
+                self.assertEqual(isa["remaining"], expected)
+                if expected is None:
+                    self.assertFalse(summary["complete"])
+                    self.assertIsNone(isa["oversubscribed"])
+                    with self.assertRaisesRegex(ValueError, "headroom"):
+                        isa_allowance(db, as_of=day(2))
+                else:
+                    self.assertEqual(isa_allowance(db, as_of=day(2))["remaining"], expected)
