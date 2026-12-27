@@ -844,16 +844,15 @@ async function runBacktest(ev){
     ["Max drawdown", pct(m.max_drawdown)]
   ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
   const actualMetrics = (body.actual_portfolio||{}).metrics || {};
-  const strategyMetrics = (body.strategy||{}).metrics || {};
   const cardsHost = document.getElementById("cards");
   if(cardsHost){
-    const portfolio = Number(actualMetrics.terminal_value||0) || Number((lastOverview&&lastOverview.portfolio)||0);
-    const contributed = Number(realOn?(actualMetrics.real_net_contributions||strategyMetrics.real_net_contributions||strategyMetrics.net_contributions):(actualMetrics.net_contributions||strategyMetrics.net_contributions||0));
-    const gain = realOn ? Number(actualMetrics.real_profit!=null?actualMetrics.real_profit:(Number(actualMetrics.real_terminal_value||portfolio)-contributed)) : (portfolio - Number(actualMetrics.net_contributions||strategyMetrics.net_contributions||0));
-    const xirr = realOn ? (actualMetrics.real_xirr!=null?actualMetrics.real_xirr:strategyMetrics.real_xirr) : (actualMetrics.xirr!=null ? actualMetrics.xirr : strategyMetrics.xirr);
+    const portfolio = realOn ? actualMetrics.real_terminal_value : actualMetrics.terminal_value;
+    const contributed = realOn ? actualMetrics.real_net_contributions : actualMetrics.net_contributions;
+    const gain = realOn ? actualMetrics.real_profit : actualMetrics.net_profit;
+    const xirr = realOn ? actualMetrics.real_xirr : actualMetrics.xirr;
     const accountCount = (lastOverview && lastOverview.accounts) ? lastOverview.accounts : ((cardsHost.querySelectorAll("strong")[3]||{}).textContent || "—");
     cardsHost.innerHTML = [
-      [realOn?"Portfolio value today":"Total portfolio value", gbp(realOn?(actualMetrics.real_terminal_value||portfolio):portfolio)],
+      [realOn?"Real portfolio value":"Total portfolio value", gbp(portfolio)],
       [realOn?"Contributions in today's GBP":"Net contributions", gbp(contributed)],
       [realOn?"Real gain":"Total gain", gbp(gain)],
       ["Accounts", accountCount],
@@ -1207,7 +1206,7 @@ async function runCompare(){
     const marks = [];
     if(s.name===best) marks.push("best XIRR");
     if(s.name===low) marks.push("lowest drawdown");
-    if(s.name==="Actual portfolio") marks.push("live snapshot");
+    if(s.name==="Actual portfolio") marks.push(m.incomplete?"unavailable":"snapshot");
     return [esc(s.name)+(marks.length?" · "+marks.join(", "):""), gbp(realOn?m.real_terminal_value:m.terminal_value), gbp(realOn?(m.real_profit||m.real_net_profit||m.net_profit):m.net_profit), pct(m.xirr), pct(m.real_xirr), pct(m.twr), pct(m.max_drawdown)];
   });
   document.getElementById("compare-table").innerHTML = table(
@@ -1216,7 +1215,7 @@ async function runCompare(){
       const marks = [];
       if(s.name===best) marks.push("best XIRR");
       if(s.name===low) marks.push("lowest drawdown");
-      if(s.name==="Actual portfolio") marks.push("live snapshot");
+      if(s.name==="Actual portfolio") marks.push(m.incomplete?"unavailable":"snapshot");
       return "<article class='flow-card"+(s.name===best?" rank-best":"")+"'><strong>"+esc(s.name)+"</strong><span class=muted>"+(marks.join(", ")||"")+"</span><div class=kv><span>Final value</span><span>"+gbp(realOn?m.real_terminal_value:m.terminal_value)+"</span><span>Net profit</span><span>"+gbp(realOn?(m.real_profit||m.net_profit):m.net_profit)+"</span><span>XIRR</span><span>"+pct(m.xirr)+"</span><span>Real XIRR</span><span>"+pct(m.real_xirr)+"</span><span>TWR</span><span>"+pct(m.twr)+"</span><span>Max drawdown</span><span>"+pct(m.max_drawdown)+"</span></div></article>";
     }), "flow-card");
   [...document.querySelectorAll("#compare-table tbody tr")].forEach((tr,i)=>{
