@@ -55,6 +55,22 @@ class MonzoTests(unittest.TestCase):
             result = dict(transactions=rows[::-1][:int(query["limit"])])
         return httpx.Response(200, json=result)
 
+    def test_both_clients_replay_one_ledger_identity(self):
+        from alpholio.core.models import Batch
+        from alpholio.ledger import cash_flows
+
+        self.rows = [dict(TX, settled=iso(NOW)), dict(TX, id="two", decline_reason="declined")]
+        sync(self.db, self.provider)
+        typed = Mock(provider="monzo", label="personal")
+        typed.sync.return_value = Batch(
+            account="a", raw={"test": "{}"},
+            events=tuple(e.ledger_event() for e in m.normalize_transactions(self.rows, "a")),
+        )
+        sync(self.db, typed)
+        self.assertEqual([r["external_id"] for r in cash_flows(self.db)], ["tx:one"])
+        self.assertEqual([r["status"] for r in cash_flows(self.db, posted_only=False)],
+                         ["posted", "declined"])
+
     def test_lifecycle_and_cash(self):
         self.rows += [dict(TX, id="two", scheme="uk_pot", settled=iso(NOW)),
                       dict(TX, id="three", decline_reason="declined")]
@@ -522,7 +538,7 @@ class PaginationTests(Base):
 
 
 class NormalisationTests(Base):
-    def test_declined_skipped_and_pending_flagged_or_filtered(self):
+    def test_declined_retained_and_pending_flagged_or_filtered(self):
         self.api.rows = [
             tx("tx_ok", ADAPTER_NOW - timedelta(days=2)),
             tx("tx_declined", ADAPTER_NOW - timedelta(days=2), decline_reason="INSUFFICIENT_FUNDS"),
@@ -531,7 +547,7 @@ class NormalisationTests(Base):
         ]
         events = self.client.list_transactions(ACC, since=ADAPTER_NOW - timedelta(days=5))
         self.assertEqual({e.transaction_id: e.status for e in events},
-                         {"tx_ok": "posted", "tx_pending": "pending", "tx_reversed": "reversed"})
+                         {"tx_ok": "posted", "tx_declined": "declined", "tx_pending": "pending", "tx_reversed": "reversed"})
         pending = next(e for e in events if e.transaction_id == "tx_pending")
         self.assertTrue(pending.pending)
         settled_only = self.client.list_transactions(ACC, since=ADAPTER_NOW - timedelta(days=5),
@@ -560,7 +576,7 @@ class NormalisationTests(Base):
                               account_number="00000000"),
             notes="ISA top up")]
         (event,) = self.client.list_transactions(ACC, since=ADAPTER_NOW - timedelta(days=5))
-        self.assertEqual(event.external_id, "monzo:tx_t212")
+        self.assertEqual(event.external_id, "tx:tx_t212")
         self.assertEqual(event.scheme, "payport_faster_payments")
         self.assertEqual(event.counterparty, "Trading 212 UK Ltd")
         details = event.counterparty_details
@@ -631,8 +647,7 @@ class SyncAccountTests(Base):
         ]
         result = self.client.sync_account()
         self.assertEqual(result.account.id, ACC)
-        self.assertEqual([e.transaction_id for e in result.events], ["tx_1", "tx_3"])
-        self.assertEqual(result.skipped_declined, 1)
+        self.assertEqual([e.transaction_id for e in result.events], ["tx_1", "tx_2", "tx_3"])
         self.assertEqual(result.skipped_pending, 0)
         snapshot = result.snapshot()
         self.assertEqual(snapshot.total, Decimal("173.46"))
@@ -641,7 +656,7 @@ class SyncAccountTests(Base):
         self.assertEqual([e.transaction_id for e in result.posted_events()], ["tx_1"])
         filtered = self.client.sync_account(ACC, include_pending=False)
         self.assertEqual(filtered.skipped_pending, 1)
-        self.assertEqual([e.transaction_id for e in filtered.events], ["tx_1"])
+        self.assertEqual([e.transaction_id for e in filtered.events], ["tx_1", "tx_2"])
 
     def test_sync_full_history_from_account_creation(self):
         self.api.rows = [tx("tx_old", ADAPTER_NOW - timedelta(days=300))]

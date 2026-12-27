@@ -18,9 +18,7 @@ TICK = timedelta(milliseconds=1)
 
 
 def gbp(value):
-    if type(value) is not int:
-        raise MonzoError("Expected integer pence")
-    return Decimal(value).scaleb(-2)
+    return minor_to_decimal(value)
 
 
 def iso(value):
@@ -28,34 +26,7 @@ def iso(value):
 
 
 def transaction(tx, account):
-    if tx.get("account_id", account) != account or tx["currency"] != "GBP":
-        raise MonzoError("Unexpected Monzo account or currency")
-    amount = gbp(tx["amount"])
-    if tx.get("decline_reason"):
-        status = "declined"
-    elif tx.get("reversed"):
-        status = "reversed"
-    else:
-        status = "posted" if tx["settled"] else "pending"
-    metadata = tx.get("metadata") or {}
-    scheme = tx.get("scheme") or None
-    internal = scheme == "uk_pot" or metadata.get("pot_id")
-    counterparty = None
-    raw_counterparty = tx.get("counterparty")
-    if isinstance(raw_counterparty, dict):
-        counterparty = raw_counterparty.get("name") or raw_counterparty.get("preferred_name") or None
-    elif isinstance(raw_counterparty, str) and raw_counterparty:
-        counterparty = raw_counterparty
-    if not counterparty:
-        raw_merchant = tx.get("merchant")
-        if isinstance(raw_merchant, dict):
-            counterparty = raw_merchant.get("name") or None
-    reference = tx.get("notes") or metadata.get("notes") or metadata.get("reference") or None
-    return Event(external_id="tx:" + tx["id"], status=status,
-                 kind="pot_transfer" if internal else "bank_transaction",
-                 amount=amount, currency="GBP", occurred_at=tx["created"],
-                 description=tx.get("description"), category=tx.get("category"),
-                 scheme=scheme, counterparty=counterparty, reference=reference)
+    return normalize_transaction(tx, account).ledger_event()
 
 
 class Monzo:
@@ -172,14 +143,8 @@ class Monzo:
 # ---------------------------------------------------------------------------
 # Standalone, strictly typed Monzo Open Banking custodian adapter.
 #
-# Additive: the Provider implementation above (``Monzo``) and its ledger
-# identity (``tx:<id>``) are unchanged. ``MonzoCustodian`` exposes explicit
-# OAuth, account, balance, pot and transaction operations plus normalised
-# cash/transfer records (``monzo:<id>``) that carry ``scheme``,
-# ``counterparty`` and ``reference`` evidence for cross-provider transfer
-# matching. Read-only: only GET endpoints and the OAuth token endpoint are used.
-# ---------------------------------------------------------------------------
-
+# Both clients emit the same tx:<id> identity and status. Only the ledger
+# projection drops local-spend and counterparty details.
 AUTH_URL = "https://auth.monzo.com/"
 TOKEN_PATH = "/oauth2/token"
 API_BASE = "https://api.monzo.com"
@@ -440,6 +405,14 @@ class MonzoEvent:
     is_load: bool = False
     pot_id: str | None = None
 
+    def ledger_event(self) -> Event:
+        return Event(
+            external_id=self.external_id, status=self.status, kind=self.kind,
+            amount=self.amount, currency=self.currency, occurred_at=self.occurred_at,
+            description=self.description, category=self.category, scheme=self.scheme,
+            counterparty=self.counterparty, reference=self.reference,
+        )
+
     @property
     def pending(self) -> bool:
         return self.status == "pending"
@@ -461,7 +434,6 @@ class MonzoAccountSync:
     events: tuple[MonzoEvent, ...]
     since: datetime
     before: datetime
-    skipped_declined: int = 0
     skipped_pending: int = 0
     history_clamped: bool = False
 
@@ -509,8 +481,8 @@ def _counterparty(tx: Mapping[str, Any]) -> MonzoCounterparty | None:
                              user_id=user_id, merchant_id=merchant_id)
 
 
-def normalize_transaction(tx: Mapping[str, Any], account_id: str) -> MonzoEvent | None:
-    """Convert one Monzo transaction to a ``MonzoEvent``; ``None`` for declined transactions."""
+def normalize_transaction(tx: Mapping[str, Any], account_id: str) -> MonzoEvent:
+    """Retain all observed statuses. Only posted movements enter reports."""
     tx_id = tx.get("id")
     if not isinstance(tx_id, str) or not tx_id:
         raise MonzoAPIError("Monzo transaction without an id")
@@ -518,11 +490,11 @@ def normalize_transaction(tx: Mapping[str, Any], account_id: str) -> MonzoEvent 
         raise MonzoAPIError("Monzo transaction belongs to another account")
     if tx.get("currency") != "GBP":
         raise MonzoAPIError("Only GBP Monzo accounts are supported")
-    if tx.get("decline_reason"):
-        return None
     settled = _text(tx.get("settled"))
     status: TxStatus
-    if tx.get("reversed"):
+    if tx.get("decline_reason"):
+        status = "declined"
+    elif tx.get("reversed"):
         status = "reversed"
     else:
         status = "posted" if settled else "pending"
@@ -541,7 +513,7 @@ def normalize_transaction(tx: Mapping[str, Any], account_id: str) -> MonzoEvent 
     else:
         local_currency = None
     return MonzoEvent(
-        external_id="monzo:" + tx_id, transaction_id=tx_id, account_id=account_id,
+        external_id="tx:" + tx_id, transaction_id=tx_id, account_id=account_id,
         kind="pot_transfer" if internal else "bank_transaction",
         occurred_at=_parse_time(tx.get("created")),
         amount=minor_to_decimal(tx.get("amount")), currency="GBP", status=status,
@@ -556,11 +528,11 @@ def normalize_transaction(tx: Mapping[str, Any], account_id: str) -> MonzoEvent 
 
 def normalize_transactions(rows: Iterable[Mapping[str, Any]], account_id: str, *,
                            include_pending: bool = True) -> tuple[MonzoEvent, ...]:
-    """Normalise, drop declined rows, dedupe by id and sort deterministically."""
+    """Normalise, dedupe by id and sort deterministically."""
     events: dict[str, MonzoEvent] = {}
     for row in rows:
         event = normalize_transaction(row, account_id)
-        if event is None or (event.pending and not include_pending):
+        if event.pending and not include_pending:
             continue
         events.setdefault(event.external_id, event)
     return tuple(sorted(events.values(), key=lambda e: (e.occurred_at, e.external_id)))
@@ -828,7 +800,7 @@ class MonzoCustodian:
                           before: datetime | None = None, limit: int = MAX_PAGE,
                           include_pending: bool = True,
                           clamp_history: bool = False) -> tuple[MonzoEvent, ...]:
-        """Normalised transactions (declined skipped), deduplicated and sorted by time."""
+        """Normalised transactions, deduplicated and sorted by time."""
         rows = self.list_raw_transactions(account_id, since=since, before=before, limit=limit,
                                           clamp_history=clamp_history)
         return normalize_transactions(rows, account_id, include_pending=include_pending)
@@ -859,10 +831,9 @@ class MonzoCustodian:
         balance = self.get_balance(account.id)
         pots = self.list_pots(account.id)
         rows = self.list_raw_transactions(account.id, since=start, before=end)
-        declined = sum(1 for r in rows if r.get("decline_reason"))
         everything = normalize_transactions(rows, account.id)
         events = everything if include_pending else tuple(e for e in everything if not e.pending)
         pending_skipped = len(everything) - len(events)
         return MonzoAccountSync(account=account, balance=balance, pots=pots, events=events,
-                                since=start, before=end, skipped_declined=declined,
+                                since=start, before=end,
                                 skipped_pending=pending_skipped, history_clamped=clamped)
