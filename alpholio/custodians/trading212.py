@@ -120,7 +120,7 @@ def _order_event(item, currency):
         external_id="order:" + str(identity), kind=kind, occurred_at=_stamp(fill["filledAt"]),
         amount=amount, currency=wallet_currency, instrument=ticker, quantity=quantity,
         description=ticker, category=fill.get("type"),
-        fx_to_base=Decimal(fx) if fx not in (None, "") else None,
+        fx_target=currency, fx_to_base=Decimal(fx) if fx not in (None, "") else None,
     )
 
 
@@ -140,7 +140,7 @@ def _cash_event(item, currency):
     return Event(
         external_id="tx:" + str(identity), kind=kind, occurred_at=_stamp(item["dateTime"]),
         amount=amount, currency=item_currency, description=kind_name, category=kind_name,
-        fx_to_base=Decimal(1) if item_currency == currency else None,
+        fx_target=currency, fx_to_base=Decimal(1) if item_currency == currency else None,
     )
 
 
@@ -157,7 +157,7 @@ def _dividend_event(item, currency):
         amount=amount, currency=item_currency, instrument=ticker,
         quantity=Decimal(item["quantity"]) if item.get("quantity") is not None else None,
         description=ticker, category=item.get("type"),
-        fx_to_base=Decimal(1) if item_currency == currency else None,
+        fx_target=currency, fx_to_base=Decimal(1) if item_currency == currency else None,
     )
 
 

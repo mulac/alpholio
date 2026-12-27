@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 from alpholio.backtest.metrics import max_drawdown
+from alpholio.backtest.risk import strategy_risk
 from alpholio.database import number
 from alpholio.macro import cpih_on, load_macro
 
@@ -203,10 +204,16 @@ def strategy_yearly(book, *, snapshot=None, as_of=None):
             real_drawdown=real_by_date.get(row["date"]),
         ))
     metrics = book.get("metrics") or {}
+    risk = strategy_risk(book, snapshot=snapshot)
     return dict(
         name=book.get("name"),
         weights=book.get("weights") or {},
         calendar_returns=returns,
+        risk=risk,
+        annualized_volatility=risk["annualized_volatility"],
+        sharpe=risk["sharpe"],
+        sortino=risk["sortino"],
+        calmar=risk["calmar"],
         max_drawdown=nominal_dd["max_drawdown"] if nominal_dd["max_drawdown"] is not None
         else metrics.get("max_drawdown"),
         max_drawdown_real=real_dd["max_drawdown"],
@@ -247,6 +254,7 @@ def yearly_analytics(compare_payload, *, snapshot=None):
         calendar_years=list(CALENDAR_YEARS),
         strategies=strategies,
         inflation_index="CPIH",
+        bank_rate_as_of=snapshot.get("bank_rate_as_of"),
         price_source=compare_payload.get("price_source"),
         warnings=list(compare_payload.get("warnings") or []),
     )
