@@ -469,13 +469,11 @@ const pct = n => n==null || n==="" ? "—" : (Number(n)*100).toFixed(2) + "%";
 const when = n => !n ? "—" : String(n).replace("T"," ").replace(/\.\d+/, "").replace("+00:00"," UTC");
 let sampleMode = false;
 let pendingCsv = null;
-let lastBacktestQuery = "";
 let realTerms = false;
 let moreBenchmarks = false;
 let currencyBasis = "economic";
 let lastPositions = null;
 let lastOverview = null;
-let lastBacktest = null;
 let accountFilter = {provider:"", account:""};
 let ledgerRows = [];
 let ledgerPage = 0;
@@ -506,23 +504,13 @@ function withSample(path){
   if(!sampleMode) return path;
   return path + (path.includes("?") ? "&" : "?") + "sample=1";
 }
-function showAsOfWarning(body){
+const reportWarnings = {backtest:[], compare:[]};
+function showAsOfWarning(name, body){
+  reportWarnings[name] = body?.warnings || [];
+  const warnings = [...new Set(Object.values(reportWarnings).flat())];
   const banner = document.getElementById("asof-banner");
-  if(!banner) return;
-  const requested = body && body.requested_as_of;
-  const effective = body && (body.effective_as_of || body.as_of);
-  const warns = (body && body.warnings) || [];
-  if(requested && effective && effective < requested){
-    banner.classList.add("on");
-    const extra = warns.filter(item=>!String(item).includes("Price series ends on"));
-    banner.textContent = "Price series ends on "+effective+". Requested as-of "+requested+" uses the last available close."+(extra.length?" "+extra.join(" "):"");
-  } else if(warns.length){
-    banner.classList.add("on");
-    banner.textContent = warns.join(" ");
-  } else {
-    banner.classList.remove("on");
-    banner.textContent = "";
-  }
+  banner.classList.toggle("on", !!warnings.length);
+  banner.textContent = warnings.join(" ");
 }
 function cssVar(name, fallback){
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -572,8 +560,12 @@ function flowCards(rows){
 function monthCards(months){
   return cards(months.map(([m,v])=>"<article class=month-card><strong>"+esc(m)+"</strong><div class=kv><span>Deposit</span><span>"+gbp(v.deposit||0)+"</span><span>Withdrawal</span><span>"+gbp(v.withdrawal||0)+"</span><span>Dividend</span><span>"+gbp(v.dividend||0)+"</span><span>Interest</span><span>"+gbp(v.interest||0)+"</span><span>Fee</span><span>"+gbp(v.fee||0)+"</span><span>Spending</span><span>"+gbp(v.spending||0)+"</span><span>Transfer</span><span>"+gbp(v.transfer||0)+"</span></div></article>"), "month-card");
 }
+function accountMoney(account, amount){
+  if(amount==null || !account.currency) return "—";
+  return esc(account.currency)+" "+Number(amount).toLocaleString("en-GB",{minimumFractionDigits:2, maximumFractionDigits:2});
+}
 function accountCards(accounts){
-  return cards((accounts||[]).map(a=>"<article class=flow-card><strong>"+esc(a.provider)+"/"+esc(a.label)+"</strong><div class=kv><span>Total</span><span>"+gbp(a.total)+"</span><span>Cash</span><span>"+gbp(a.cash)+"</span><span>Investments</span><span>"+gbp(a.investments)+"</span><span>Observed</span><span>"+when(a.observed_at)+"</span></div></article>"), "flow-card");
+  return cards((accounts||[]).map(a=>"<article class=flow-card><strong>"+esc(a.provider)+"/"+esc(a.label)+"</strong><div class=kv><span>Total</span><span>"+accountMoney(a, a.total)+"</span><span>Cash</span><span>"+accountMoney(a, a.cash)+"</span><span>Investments</span><span>"+accountMoney(a, a.investments)+"</span><span>Observed</span><span>"+when(a.observed_at)+"</span></div></article>"), "flow-card");
 }
 function yearsLabel(value){
   if(value==null || value==="") return "Not reached";
@@ -723,7 +715,37 @@ function renderLedger(){
     if(slice[idx] && slice[idx].excluded) tr.classList.add("excluded");
   });
 }
+const revisions = {overview:0, backtest:0, compare:0};
+const reportFields = {
+  backtest: ["backtest-status","cards","metrics","compare","chart","chart-tip","drawdown-chart","drawdown-tip","inflation-note"],
+  compare: ["compare-status","compare-table","compare-chart","compare-legend","compare-tip",
+            "yearly-status","yearly-table","yearly-risk-table","yearly-risk-note","yearly-drawdown-chart","yearly-drawdown-tip"]
+};
+function resetReport(name){
+  showAsOfWarning(name, null);
+  for(const id of reportFields[name]){
+    const el = document.getElementById(id);
+    if(!el) continue;
+    el.textContent = "";
+    el.onpointermove = el.onpointerdown = el.onpointerup = el.onpointerleave = null;
+    if(id.endsWith("-tip")) el.style.display = "none";
+  }
+  if(name==="backtest") document.getElementById("export-json").removeAttribute("href");
+  return ++revisions[name];
+}
+async function readReport(name, revision, statusId, path, options){
+  try{
+    const body = await api(path, options);
+    return revision===revisions[name] ? body : null;
+  }catch(err){
+    if(revision===revisions[name]) setStatus(statusId, err.message, false);
+    return null;
+  }
+}
 async function load(){
+  const revision = ++revisions.overview;
+  resetReport("backtest");
+  resetReport("compare");
   const [overview, providers, flows] = await Promise.all([
     fetch(withSample("/api/overview")).then(r=>r.json()),
     fetch(withSample("/api/providers")).then(r=>r.json()),
@@ -738,27 +760,14 @@ async function load(){
   let held = {positions:[], accounts:[], cash_gbp:0, total_value_gbp:0, unconverted:[]};
   try{ held = await fetch(withSample("/api/positions")).then(r=>r.json()); }catch(err){}
   let planning = {};
-  try{ planning = await fetch(withSample("/api/planning")).then(r=>r.json()); }catch(err){}
-  const selectedAccounts = (held.accounts||overview.accounts||[]).filter(a=>{
-    if(accountFilter.provider && a.provider !== accountFilter.provider) return false;
-    if(accountFilter.account && a.label !== accountFilter.account) return false;
-    return true;
-  });
-  const portfolio = selectedAccounts.reduce((sum,a)=>sum+Number(a.currency==="GBP"||!a.currency? (a.total_gbp||a.total||0):0),0);
-  const contributed = Number((planning.pace||{}).net_contributions_gbp||savings.net_contributions_gbp||0);
-  const gain = portfolio - contributed;
-  lastOverview = {portfolio, contributed, gain, accounts: selectedAccounts.length, hasFunding: !!overview.has_funding};
-  document.getElementById("cards").innerHTML = [
-    ["Total portfolio value", gbp(portfolio)],
-    ["Net contributions", gbp(contributed)],
-    ["Total gain", gbp(gain)],
-    ["Accounts", selectedAccounts.length]
-  ].map(([k,v])=>"<div class=card><span class=muted>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  try{ planning = await api(withSample("/api/planning")); }catch(err){ planning={error:err.message}; }
+  if(revision!==revisions.overview) return;
+  lastOverview = {hasFunding:!!overview.has_funding};
   renderAccountPills(overview.accounts||[]);
   const rateLabel = savings.savings_rate_label || "Savings rate";
   const pace = planning.pace || {};
   document.getElementById("savings-pills").innerHTML = [
-    ["Net contributions", gbp(pace.net_contributions_gbp||contributed)],
+    ["Net contributions", gbp(pace.net_contributions_gbp??savings.net_contributions_gbp)],
     [rateLabel, savings.savings_rate==null?"—":pct(savings.savings_rate)],
     ["Interest", gbp(savings.interest_gbp||0)],
     ["Dividends", gbp(savings.dividends_gbp||0)],
@@ -803,11 +812,10 @@ async function load(){
   barChart(document.getElementById("cashflow-chart"), document.getElementById("cashflow-tip"), monthFlows(overview.monthly));
   const total = (overview.accounts||[]).reduce((sum,a)=>sum+Number(a.currency==="GBP"?a.total||0:0),0);
   if(total) document.getElementById("plan-start").value = String(Math.round(total));
-  await loadPlanning();
+  renderPlanning(planning);
   await loadMarketStatus();
-  if(overview.has_funding || sampleMode){
-    await runBacktest();
-    await runCompare();
+  if(revision===revisions.overview && (overview.has_funding || sampleMode)){
+    await Promise.all([runBacktest(), runCompare()]);
   }
 }
 async function runBacktest(ev){
@@ -820,15 +828,16 @@ async function runBacktest(ev){
   if(accountFilter.account) q.set("account", accountFilter.account);
   const realOn = realTerms || document.getElementById("real-terms").checked;
   q.set("real", realOn ? "1" : "0");
-  lastBacktestQuery = q.toString();
-  document.getElementById("export-json").href = withSample("/api/export/backtest.json?"+lastBacktestQuery);
+  const revision = resetReport("backtest");
   const status = document.getElementById("backtest-status");
-  status.textContent = "Running…";
-  const res = await fetch("/api/backtest?"+q.toString());
-  const body = await res.json();
-  if(!res.ok){status.innerHTML = "<span class=err>"+(body.error||"Backtest failed")+"</span>";return;}
-  showAsOfWarning(body);
-  lastBacktest = body;
+  setStatus("backtest-status","Running…",null);
+  const body = await readReport("backtest", revision, "backtest-status", "/api/backtest?"+q);
+  if(!body){
+    if(revision===revisions.backtest) document.getElementById("cards").textContent = status.textContent;
+    return;
+  }
+  document.getElementById("export-json").href = "/api/export/backtest.json?"+q;
+  showAsOfWarning("backtest", body);
   const inflationNote = document.getElementById("inflation-note");
   if(inflationNote){
     inflationNote.textContent = body.inflation_as_of
@@ -850,7 +859,7 @@ async function runBacktest(ev){
     const contributed = realOn ? actualMetrics.real_net_contributions : actualMetrics.net_contributions;
     const gain = realOn ? actualMetrics.real_profit : actualMetrics.net_profit;
     const xirr = realOn ? actualMetrics.real_xirr : actualMetrics.xirr;
-    const accountCount = (lastOverview && lastOverview.accounts) ? lastOverview.accounts : ((cardsHost.querySelectorAll("strong")[3]||{}).textContent || "—");
+    const accountCount = body.actual_portfolio?.accounts?.length ?? "—";
     cardsHost.innerHTML = [
       [realOn?"Real portfolio value":"Total portfolio value", gbp(portfolio)],
       [realOn?"Contributions in today's GBP":"Net contributions", gbp(contributed)],
@@ -881,17 +890,9 @@ document.getElementById("preview-sample").onclick = async ()=>{
   setSample(true);
   await load();
   await loadPresets();
-  await runBacktest();
-  await runCompare();
 };
 document.getElementById("exit-sample").onclick = async ()=>{
   setSample(false);
-  document.getElementById("metrics").innerHTML = "";
-  document.getElementById("compare").innerHTML = "";
-  document.getElementById("chart").innerHTML = "";
-  document.getElementById("drawdown-chart").innerHTML = "";
-  document.getElementById("compare-table").innerHTML = "";
-  document.getElementById("compare-chart").innerHTML = "";
   await load();
   await loadPresets();
 };
@@ -1039,8 +1040,7 @@ function yearlyDrawdownChart(svg, tip, series){
   paint(null,-1,false);
   bindChart(svg, tip, points, paint);
 }
-async function loadPlanning(){
-  const data = await fetch(withSample("/api/planning")).then(r=>r.json());
+function renderPlanning(data){
   const isa = data.isa || {};
   const used = Math.min(Number(isa.used_ratio||0)*100, 100);
   document.getElementById("isa-cards").innerHTML = [
@@ -1059,6 +1059,12 @@ async function loadPlanning(){
     ["Lifetime transfers", gbp(pace.transfers_gbp)],
     ["Lifetime net contributions", gbp(pace.net_contributions_gbp)]
   ].map(([k,v])=>"<span class=pill>"+k+": <strong>"+v+"</strong></span>").join("");
+  if(data.error){
+    document.getElementById("isa-cards").textContent = data.error;
+    document.getElementById("planner-cards").textContent = "";
+    document.getElementById("planner-chart").textContent = "";
+    return;
+  }
   if(pace.avg_12m && Number(pace.avg_12m)>0) document.getElementById("plan-monthly").value = String(Math.round(Number(pace.avg_12m)));
   if(data.portfolio && Number(data.portfolio.value)>0) document.getElementById("plan-start").value = String(Math.round(Number(data.portfolio.value)));
   syncPlannerSliders();
@@ -1192,16 +1198,17 @@ async function runCompare(){
       strategies.push({name: input.getAttribute("data-name"), weights: input.value});
     });
   }
+  const revision = resetReport("compare");
   setCompareBusy(true);
   const realOn = realTerms || document.getElementById("compare-real").checked;
-  const res = await fetch(withSample("/api/backtest/compare"), {
+  const body = await readReport("compare", revision, "compare-status", withSample("/api/backtest/compare"), {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({strategies, sample: sampleMode, real: realOn, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
   });
-  const body = await res.json();
-  if(!res.ok){ setCompareBusy(false); status.innerHTML = "<span class=err>"+(body.error||"Compare failed")+"</span>"; return; }
-  showAsOfWarning(body);
+  if(revision!==revisions.compare) return;
   setCompareBusy(false);
+  if(!body) return;
+  showAsOfWarning("compare", body);
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+(body.requested_as_of && body.requested_as_of!==(body.effective_as_of||body.as_of)?" (requested "+body.requested_as_of+")":"")+" · source "+(body.price_source||"unavailable")+(body.price_source==="fixture"?" (demonstration only)":"")+" · best XIRR "+(body.ranking.best_xirr||"—")+" · lowest drawdown "+(body.ranking.lowest_max_drawdown||"—")+(realOn?" · best real XIRR "+(body.ranking.best_real_xirr||"—"):"");
   const books = body.strategies.concat(body.actual_portfolio ? [body.actual_portfolio] : []);
   const names = body.strategies.map(s=>s.name);
@@ -1231,18 +1238,17 @@ async function runCompare(){
     if(name===best) tr.classList.add("rank-best");
     if(name===low) tr.querySelector("td:last-child").classList.add("rank-dd");
   });
-  await loadYearly(strategies);
+  await loadYearly(strategies, revision);
 }
-async function loadYearly(strategies){
+async function loadYearly(strategies, revision){
   const status = document.getElementById("yearly-status");
   if(!status) return;
   status.className = "status-line muted"; status.textContent = "Loading calendar-year returns…";
-  const res = await fetch(withSample("/api/backtest/yearly"), {
+  const body = await readReport("compare", revision, "yearly-status", withSample("/api/backtest/yearly"), {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({strategies, sample: sampleMode, provider: accountFilter.provider||undefined, account: accountFilter.account||undefined})
   });
-  const body = await res.json();
-  if(!res.ok){ status.innerHTML = "<span class=err>"+(body.error||"Yearly analytics failed")+"</span>"; return; }
+  if(!body) return;
   status.textContent = (body.sample?"Sample data · ":"")+"As of "+(body.effective_as_of||body.as_of)+" · CPIH-real beside nominal · source "+(body.price_source||"unavailable");
   const years = body.calendar_years || [];
   const books = body.strategies || [];
