@@ -78,3 +78,31 @@ class NetReturnTests(unittest.TestCase):
             for k in ("buy", "sell", "fee", "interest", "dividend")
         ]
         self.assertEqual(extract_flows(rows), [])
+
+    def test_target_weights_and_costs_do_not_depend_on_ticker_order(self):
+        quotes = {"A": prices(100, 120), "B": prices(100, 80)}
+        for weights in ({"A": 1, "B": 1}, {"B": 1, "A": 1}):
+            book = simulate(
+                [flow(1, 101), flow(2, -10)], quotes, Strategy(weights, cost_bps=100)
+            )
+            first, last = book["series"]
+            self.assertEqual(first["holdings"], {"A": "0.5", "B": "0.5"})
+            # Opening holdings are now worth 60 and 40. Equalising requires
+            # 20 of net turnover, hence a 20p fee regardless of the withdrawal.
+            self.assertEqual(D(last["nav"]), D("89.8"))
+            self.assertEqual(D(book["metrics"]["trading_cost_gbp"]), D("1.20"))
+            self.assertEqual(D(book["metrics"]["market_gain_gbp"]), D(0))
+
+    def test_reconciliation_across_all_rebalance_policies(self):
+        for policy in ("monthly", "never", "on_flow"):
+            book = simulate(
+                [flow(1, 101), flow(2, -10), flow(3, 25)],
+                {"A": prices(100, 110, 113), "B": prices(80, 80, 83)},
+                Strategy({"A": 1, "B": 2}, rebalance=policy, cost_bps=50),
+            )
+            m = book["metrics"]
+            self.assertAlmostEqual(
+                D(m["terminal_value"]),
+                D(116) + D(m["market_gain_gbp"]) - D(m["trading_cost_gbp"]),
+                places=12,
+            )

@@ -50,6 +50,7 @@ class Strategy:
             raise ValueError("Invalid allocation") from None
         if not weights or any(weight < 0 for weight in weights.values()):
             raise ValueError("Invalid allocation")
+        weights = {s: weights[s] for s in sorted(weights) if weights[s]}
         total = sum(weights.values(), ZERO)
         if total <= 0:
             raise ValueError("Invalid allocation")
@@ -191,36 +192,26 @@ def _mark(holdings, cash, series_map, day):
     return value
 
 
-def _trade(holdings, cash, series_map, day, target, cost_bps):
-    nav = _mark(holdings, cash, series_map, day)
-    fee = Decimal(cost_bps) / 10000
-    # Sell first so buys can be funded.
-    desired = {symbol: nav * weight for symbol, weight in target.items()}
-    for symbol in list(holdings):
-        price = _price(series_map, symbol, day)
-        want = desired.get(symbol, ZERO) / price
-        if holdings[symbol] > want:
-            sold = holdings[symbol] - want
-            cash += sold * price * (1 - fee)
-            holdings[symbol] = want
-    for symbol, weight in target.items():
-        price = _price(series_map, symbol, day)
-        want = desired[symbol] / price
-        current = holdings.get(symbol, ZERO)
-        if want > current:
-            buy = want - current
-            cost = buy * price * (1 + fee)
-            if cost > cash + Decimal("1e-12"):
-                buy = cash / (price * (1 + fee))
-                cost = cash
-            holdings[symbol] = current + buy
-            cash -= cost
-        else:
-            holdings.setdefault(symbol, current)
-    cash = max(cash, ZERO) if cash > Decimal("-1e-10") else cash
-    if cash < 0:
-        raise ValueError("Strategy cannot fund the required cash movement")
-    return holdings, cash
+def _rebalance(holdings, cash, prices, day, weights, fee):
+    """Solve V + fee * sum(abs(V * weight - opening_value)) = available NAV.
+
+    Start with every trade a buy. Each newly identified sale lowers the
+    affordable target, so a seller cannot become a buyer again.
+    """
+    opening = {s: units * _price(prices, s, day) for s, units in holdings.items()}
+    invested = sum(opening.values(), ZERO)
+    if cash + invested * (1 - fee) < Decimal("-1e-10"):
+        raise ValueError("Strategy cannot fund the required withdrawal")
+    available = cash + invested
+    sellers = set()
+    while True:
+        signed_value = invested - 2 * sum((opening[s] for s in sorted(sellers)), ZERO)
+        signed_weight = 1 - 2 * sum((weights[s] for s in sorted(sellers)), ZERO)
+        target = max(ZERO, (available + fee * signed_value) / (1 + fee * signed_weight))
+        sales = {s for s in weights if opening[s] > target * weights[s]}
+        if sales <= sellers:
+            return {s: target * w / _price(prices, s, day) for s, w in weights.items()}
+        sellers.update(sales)
 
 
 def _flows_through(by_day, prev_day, day):
@@ -278,6 +269,8 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
 
     with localcontext() as ctx:
         ctx.prec = 48
+        fee = Decimal(strategy.cost_bps) / 10000
+        total_cost = total_gain = ZERO
         prev_nav = ZERO
         prev_day = None
         for day in days:
@@ -296,39 +289,39 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
                 withdrawals += max(-delta, ZERO)
                 investor.append((item["day"], -delta))
             prev_day = day
-            if cash < 0:
-                # Raise cash by selling pro-rata before rebalancing.
-                nav = _mark(holdings, ZERO, prices, day)
-                if nav <= 0:
-                    raise ValueError("Strategy cannot fund the required withdrawal")
-                need = -cash / (1 - Decimal(strategy.cost_bps) / 10000)
-                for symbol in holdings:
-                    price = _price(prices, symbol, day)
-                    sell = holdings[symbol] * min(need / nav, Decimal(1))
-                    holdings[symbol] -= sell
-                    cash += sell * price * (1 - Decimal(strategy.cost_bps) / 10000)
-                if cash < Decimal("-1e-8"):
-                    raise ValueError("Strategy cannot fund the required withdrawal")
-                cash = max(cash, ZERO)
-
+            before = holdings.copy()
             month = (day.year, day.month)
-            should_rebalance = (
+            rebalance = (
                 strategy.rebalance == "on_flow" and (day_flows or not navs)
                 or strategy.rebalance == "monthly" and month != last_month
-                or strategy.rebalance == "never" and (day_flows or not navs)
             )
-            if should_rebalance and not cash_only:
-                if strategy.rebalance == "never" and navs:
-                    # Invest new cash only; leave existing holdings untouched.
-                    target_cash_weights = weights
-                    holdings, cash = _invest_cash(holdings, cash, prices, day, target_cash_weights,
-                                                  strategy.cost_bps)
-                else:
-                    holdings, cash = _trade(holdings, cash, prices, day, weights, strategy.cost_bps)
-            last_month = month
-            if abs(cash) < Decimal("1e-10"):
+            if rebalance and not cash_only:
+                holdings = _rebalance(holdings, cash, prices, day, weights, fee)
                 cash = ZERO
+            elif cash < 0:
+                invested = _mark(holdings, ZERO, prices, day)
+                gross = -cash / (1 - fee)
+                if not invested or gross > invested + Decimal("1e-10"):
+                    raise ValueError("Strategy cannot fund the required withdrawal")
+                remaining = max(ZERO, 1 - gross / invested)
+                holdings = {s: units * remaining for s, units in holdings.items()}
+                cash = ZERO
+            elif not cash_only and strategy.rebalance == "never" and cash:
+                # Invest only the new cash. Existing positions keep their drift.
+                for symbol, weight in weights.items():
+                    holdings[symbol] += cash * weight / ((1 + fee) * _price(prices, symbol, day))
+                cash = ZERO
+            last_month = month
             nav = _mark(holdings, cash, prices, day)
+            turnover = sum((abs(units - before[s]) * _price(prices, s, day)
+                            for s, units in holdings.items() if units != before[s]), ZERO)
+            cost = turnover * fee
+            gain = marked_before - prev_nav
+            expected = prev_nav + gain + deposits - withdrawals - cost
+            if abs(nav - expected) > max(Decimal("1e-9"), abs(expected) * Decimal("1e-24")):
+                raise ValueError("Closing wealth does not reconcile to funding, returns and costs")
+            total_cost += cost
+            total_gain += gain
             # Earn the market return on opening units, then charge execution
             # costs on capital available at the close. Never replay an old return.
             if prev_nav > 0:
@@ -362,6 +355,7 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
             raise ValueError("Cash-flow accounting invariant failed")
         metrics = dict(
             terminal_value=number(terminal),
+            trading_cost_gbp=number(total_cost), market_gain_gbp=number(total_gain),
             net_contributions=number(contributed),
             xirr=None if (rate := xirr(investor)) is None else number(rate),
             twr=number(level - 1),
@@ -380,20 +374,6 @@ def simulate(flows, prices, strategy: Strategy, *, as_of=None, comparison_dates=
                     unapplied_flow_count=len(unapplied),
                     effective_as_of=last_price_day.isoformat(),
                     requested_as_of=(requested or last_price_day).isoformat())
-
-
-def _invest_cash(holdings, cash, prices, day, weights, cost_bps):
-    if cash <= 0:
-        return holdings, cash
-    fee = Decimal(cost_bps) / 10000
-    budget = cash
-    for symbol, weight in weights.items():
-        price = _price(prices, symbol, day)
-        spend = budget * weight
-        units = spend / (price * (1 + fee))
-        holdings[symbol] = holdings.get(symbol, ZERO) + units
-        cash -= spend
-    return holdings, max(cash, ZERO)
 
 
 BROKERS = frozenset({"trading212", "ibkr"})
