@@ -9,7 +9,10 @@ Use Python 3.12+ and uv. Set secrets in the local environment or a private
 links out of chat, GitHub and CI. The database and OAuth files are plaintext.
 Use a private directory on an encrypted device. Use a distinct, stable
 `--label` for each Monzo or IBKR account. Set `DB` to change the database path.
-Existing Alpholio snapshot databases gain the new tables and views on opening.
+Back up the database before upgrading. Start the server or run a writable
+sync to migrate an older ledger. Reports use a query-only snapshot and
+cannot migrate a database. See the [engineering guide](ENGINEERING.md) for
+supported paths, experimental models and worked examples.
 The older prototype's trades and cashflows lack stable IDs. Keep a backup of
 that database and start a fresh one if migrating from the prototype.
 
@@ -213,8 +216,10 @@ and `linux/arm64` on `main`. Pin the digest in the cluster manifests.
 Posted events keep their provider-native `kind`. `event_details.flow_type` stores
 the canonical type: deposit, withdrawal, dividend, interest, fee, buy, sell,
 transfer, spending, fx, corporate_action or other. GBP is the base currency.
-Native amounts stay in source currency. Conversion uses `fx_to_base` when the
-row is not already GBP. Inspect `provider_status` for last success and last
+Native amounts stay in source currency. A foreign amount needs a known
+`fx_to_base` with `fx_target=GBP`. A rate to another account currency cannot
+establish a pound value. Revalidate older unverified rates with the original
+statement. The ledger CSV includes the reported rate and target. Inspect `provider_status` for last success and last
 error class. The dashboard shows the same health without source payloads.
 
 Replay broker cash flows against an allocation:
@@ -237,11 +242,28 @@ are divided by 100. Refresh older caches once to establish units and return
 conventions. Missing data stops the comparison. No sample data fills gaps.
 Bank spending is excluded unless `--include-bank-spending` is set. Broker
 deposits and withdrawals are the default funding source so Monzo transfers are
-not double-counted. Alpholio also matches an outflow in one account to an
-inflow in a different account when the absolute GBP amounts are equal and the
-London dates are at most two days apart. Matched rows are badged
-`Internal transfer`. The bank-side outflow is excluded from savings-rate and
-combined totals by default; each row has an Exclude/Include toggle.
+not double-counted. On import, Alpholio looks for settlement within
+three London business days, allowing one business day of posting skew for
+review. Only verified or manually confirmed pairs are applied. A £100 payment
+from Monzo to IBKR contributes £100 to the broker portfolio and zero to the
+consolidated household. Explicit inclusion and exclusion decisions take
+priority. The ledger badges these pairs as `Internal transfer`.
+
+### Check a replay by hand
+
+Deposit £101 on Friday 3 January 2025. At a £100 close and 100 basis points
+of trading costs, £1 pays the fee and £100 buys one unit. A Monday close
+of £110 leaves £110, a £9 net gain and a net time-weighted return of
+£9 / £101, approximately 8.91%. A Tuesday quote or deposit cannot change
+Monday's answer. [The integration test](tests/test_mcp.py) runs this example
+through the CLI, HTTP, JSON export and MCP using the same synthetic ledger.
+
+Use `--as-of 2025-01-06` or `as_of=2025-01-06` to set the cutoff. Every
+strategy uses the same funding and common executable dates. A weekend deposit
+keeps its investor date for XIRR and waits in cash until the next common
+close. Check `requested_as_of`, `effective_as_of`, `valuation` and warnings
+in the JSON export for coverage and any unapplied funding. Actual performance
+requires GBP snapshots for the selected accounts on the effective day.
 
 The engine reports XIRR, time-weighted return, max drawdown, net contributions
 versus market value, monthly and annual cash-flow breakdowns, and strategy
@@ -311,6 +333,7 @@ The endpoint never returns secrets or tokens and never writes to the ledger.
 
 ```sh
 uv lock --check
+uv run --locked ruff check
 uv run --locked python -W error::SyntaxWarning -c "import alpholio.dashboard"
 uv run --locked python -m unittest discover -s tests -v
 ```
