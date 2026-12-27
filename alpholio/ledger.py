@@ -26,7 +26,8 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
         SELECT a.provider, a.label, e.external_id, e.kind, e.occurred_at, e.amount,
                e.currency, e.instrument, e.quantity, d.status, d.description,
                d.category, d.fx_to_base, d.flow_type, i.id, d.excluded,
-               d.transfer_pair_id, d.internal_transfer, d.manual, d.note
+               d.transfer_pair_id, d.internal_transfer, d.manual, d.note,
+               d.scheme, d.counterparty, d.reference, d.fx_target
         FROM events e
         JOIN accounts a ON a.id=e.account
         LEFT JOIN event_details d ON d.account=e.account AND d.external_id=e.external_id
@@ -50,7 +51,8 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
     for row in _rows(db, sql, params):
         (prov, acct, external_id, kind, occurred_at, amount, currency, instrument,
          quantity, status, description, category, fx_to_base, stored_type, flow_id,
-         excluded, transfer_pair_id, internal_transfer, manual, note) = row
+         excluded, transfer_pair_id, internal_transfer, manual, note,
+         scheme, counterparty, reference, target) = row
         classified = stored_type or classify(prov, kind, amount, category, description)
         if flow_type and classified != flow_type and not (
                 flow_type == "internal_transfer" and internal_transfer):
@@ -63,15 +65,18 @@ def cash_flows(db, *, provider=None, label=None, posted_only=True, base=BASE,
         if end_day and day > str(end_day)[:10]:
             continue
         amount_d = Decimal(amount)
-        fx = Decimal(fx_to_base) if fx_to_base else None
+        fx = Decimal(fx_to_base) if fx_to_base and target == base else None
         amount_base = to_base(amount_d, currency, fx, base=base)
         flows.append(dict(
             id=flow_id, provider=prov, label=acct, external_id=external_id, kind=kind,
             flow_type=classified, occurred_at=occurred_at, amount=amount,
-            currency=currency, fx_to_base=fx_to_base or ("1" if currency == base else None),
+            currency=currency, fx_to_base="1" if currency == base else number(fx),
+            fx_target=base if amount_base is not None else None,
+            reported_fx_rate=fx_to_base, reported_fx_target=target,
             amount_base=None if amount_base is None else number(amount_base),
             instrument=instrument, quantity=quantity, status=status or "posted",
             description=note or description, category=category, note=note,
+            scheme=scheme, counterparty=counterparty, reference=reference,
             excluded=bool(excluded), internal_transfer=bool(internal_transfer),
             transfer_pair_id=transfer_pair_id, manual=bool(manual) or prov == "manual",
             badge="Internal transfer" if internal_transfer else None,
