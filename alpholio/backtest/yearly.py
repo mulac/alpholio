@@ -68,7 +68,12 @@ def _index_points(series, *, real=False, snapshot=None, as_of=None):
         day = _day(point)
         if as_of and day > as_of:
             continue
-        if real:
+        if real and "real_index" in point:
+            level = _dec(point["real_index"])
+            if "real_opening_index" in point:
+                point = dict(point, opening_index=point["real_opening_index"], index=point["real_index"])
+        elif real:
+            # Standalone nominal series have no recorded inflation assumption.
             if snapshot is None or as_of is None:
                 continue
             base = cpih_on(snapshot, day)
@@ -84,6 +89,8 @@ def _opening_level(first):
     """First-day costs occur between the opening unit and its first close."""
     _, level, point = first
     if "opening_index" in point and _dec(point.get("index")):
+        if level == _dec(point["index"]):
+            return _dec(point["opening_index"])
         return level * _dec(point["opening_index"]) / _dec(point["index"])
     return level
 
@@ -242,7 +249,8 @@ def yearly_analytics(compare_payload, *, snapshot=None):
         years=[row["label"] for row in calendar],
         calendar_years=[row["year"] for row in calendar],
         strategies=strategies,
-        inflation_index="CPIH",
+        inflation_index=compare_payload.get("inflation_index", "CPIH"),
+        cpi=compare_payload.get("cpi"),
         bank_rate_as_of=snapshot.get("bank_rate_as_of"),
         price_source=compare_payload.get("price_source"),
         warnings=list(compare_payload.get("warnings") or []),

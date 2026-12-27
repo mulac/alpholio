@@ -513,7 +513,7 @@ def apply_real_terms(series, metrics, investor, cpi, *, snapshot=None, as_of=Non
     def restate(value, day):
         if use_cpih:
             return inflate_to(value, day, end, snapshot)
-        return deflate_amount(value, origin, day, cpi)
+        return deflate_amount(value, origin, day, cpi) if cpi else Decimal(value)
 
     movements = [(day, restate(amount, day)) for day, amount in investor]
     funding = movements[:-1]  # final flow is liquidation, even when zero
@@ -531,10 +531,11 @@ def apply_real_terms(series, metrics, investor, cpi, *, snapshot=None, as_of=Non
             contributed -= funding[cursor][1]
             cursor += 1
         item["real_contributions"] = number(contributed)
-        if "opening_index" in item:
-            real_index.append(restate(item["opening_index"], day))
-        if "index" in item:
-            real_index.append(restate(item["index"], day))
+        for key in ("opening_index", "index"):
+            if key in item:
+                level = restate(item[key], day)
+                real_index.append(level)
+                item["real_" + key] = number(level)
         real_series.append(item)
 
     rate = xirr(movements)
@@ -771,10 +772,13 @@ def compare_strategies(db, prices, strategies=None, *, rebalance="on_flow", cost
     )
     if price_source:
         payload["price_source"] = price_source
-    if macro_snapshot is not None:
+    if _use_cpih(cpi):
         payload["inflation_as_of"] = macro_snapshot["inflation_as_of"]
         payload["inflation_source"] = macro_snapshot.get("source")
         payload["inflation_index"] = "CPIH"
+    else:
+        payload["inflation_index"] = "fixed"
+    if macro_snapshot is not None:
         payload["bank_rate_as_of"] = macro_snapshot.get("bank_rate_as_of")
     payload["benchmarks"] = dict(
         default=[dict(item) for item in DEFAULT_COMPARE],
@@ -820,7 +824,7 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         series, left["metrics"], left.get("investor") or [], cpi,
         snapshot=macro_snapshot, as_of=valuation_day,
     )
-    _bench_series, right_metrics = apply_real_terms(
+    bench_series, right_metrics = apply_real_terms(
         right["series"], right["metrics"], right.get("investor") or [], cpi,
         snapshot=macro_snapshot, as_of=valuation_day,
     )
@@ -831,7 +835,7 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
     else:
         cpi = DEFAULT_CPI
     left = dict(left, metrics=left_metrics, series=left_series)
-    right = dict(right, metrics=right_metrics)
+    right = dict(right, metrics=right_metrics, series=bench_series)
     left.pop("investor", None)
     right.pop("investor", None)
     comparison = dict(
@@ -879,8 +883,8 @@ def run(db, prices, *, weights, benchmark="VWRL", rebalance="on_flow", cost_bps=
         unapplied_after_price_end_gbp=left.get("unapplied_after_price_end_gbp") or "0",
         unapplied_flow_count=left.get("unapplied_flow_count") or 0,
         actual_portfolio=actual,
-        inflation_as_of=None if macro_snapshot is None else macro_snapshot["inflation_as_of"],
-        inflation_source=None if macro_snapshot is None else macro_snapshot.get("source"),
-        inflation_index=None if macro_snapshot is None else "CPIH",
+        inflation_as_of=None if not use_cpih else macro_snapshot["inflation_as_of"],
+        inflation_source=None if not use_cpih else macro_snapshot.get("source"),
+        inflation_index="CPIH" if use_cpih else "fixed",
     )
     return result
