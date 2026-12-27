@@ -3,9 +3,11 @@
 from datetime import date
 from decimal import Decimal, localcontext
 
+from alpholio.inputs import parse_finite_decimal
+
 
 def _dec(value):
-    return value if isinstance(value, Decimal) else Decimal(str(value))
+    return parse_finite_decimal(value, name="value")
 
 
 def xirr(flows, *, guess=Decimal("0.1")):
@@ -90,7 +92,10 @@ def parse_cpi(value, default=DEFAULT_CPI):
     """Accept 0.025 or 2.5 as a 2.5% annual inflation assumption."""
     if value in (None, ""):
         return default
-    rate = _dec(value)
+    try:
+        rate = _dec(value)
+    except ValueError:
+        raise ValueError("Invalid CPI assumption") from None
     if rate > 1:
         rate = rate / Decimal(100)
     if rate < 0 or rate > Decimal("0.25"):

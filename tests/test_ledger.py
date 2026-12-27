@@ -48,7 +48,7 @@ class LedgerQueryTests(unittest.TestCase):
         ), account="isa")
         self.ingest("ibkr", "broker", (
             Event(external_id="CashTransaction:1", kind="cash:Dividends", occurred_at=NOW,
-                  amount="10", currency="USD", fx_to_base="0.8"),
+                  amount="10", currency="USD", fx_to_base="0.8", fx_target="GBP"),
         ), account="U1")
         self.ingest("monzo", "default", (
             Event(external_id="tx:coffee", kind="bank_transaction", occurred_at=NOW,

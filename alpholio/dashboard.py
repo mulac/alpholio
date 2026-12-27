@@ -74,6 +74,9 @@ svg.chart{width:100%;height:240px;background:var(--card);border:1px solid var(--
 .flow-card strong,.month-card strong{display:block;font-size:1.05rem}
 .kv{display:grid;grid-template-columns:7.5rem 1fr;gap:.15rem .5rem;font-size:.92rem;margin-top:.35rem}
 .kv span:nth-child(odd){color:var(--muted)}
+.year-label,th.year-head,#yearly-table th{white-space:nowrap}
+#yearly-table .kv{grid-template-columns:max-content minmax(0,1fr);gap:.25rem .7rem}
+#yearly-table .kv .year-label,#yearly-table .kv span:nth-child(odd){white-space:nowrap}
 .rank-best{background:color-mix(in srgb, var(--ok) 16%, var(--card))}
 .rank-dd{outline:2px solid var(--ok)}
 .strategy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));gap:.7rem;margin:.6rem 0}
@@ -140,6 +143,7 @@ details.quiet summary{cursor:pointer;font-weight:600}
   header,main{padding:.7rem}
   nav{gap:.35rem}
   .kv{grid-template-columns:6.2rem 1fr}
+  #yearly-table .kv{grid-template-columns:max-content minmax(0,1fr);gap:.25rem .65rem}
 }
 </style></head><body>
 <div id="sample-banner" class="banner" role="status">
@@ -196,6 +200,10 @@ details.quiet summary{cursor:pointer;font-weight:600}
         <summary>Year-by-year &amp; drawdowns</summary>
         <p class="muted">Calendar-year returns in nominal GBP and CPIH-real purchasing power, plus max drawdown depth and recovery time.</p>
         <p class="status-line" id="yearly-status"></p>
+        <h4>Risk &amp; drawdown metrics</h4>
+        <p class="muted" id="yearly-risk-note">Annualised volatility, Sharpe &amp; Sortino vs live BoE Bank Rate, max drawdown and recovery time.</p>
+        <div id="yearly-risk-table"></div>
+        <h4>Calendar-year returns</h4>
         <div id="yearly-table"></div>
         <div class="legend"><span><i class="swatch" style="background:var(--accent)"></i>Underwater</span></div>
         <div class="chart-wrap"><svg id="yearly-drawdown-chart" class="chart" viewBox="0 0 640 240" preserveAspectRatio="none" role="img" aria-label="Underwater drawdown curve"></svg><div class="tooltip" id="yearly-drawdown-tip"></div></div>
@@ -393,6 +401,26 @@ details.quiet summary{cursor:pointer;font-weight:600}
       <h3>ISA vs GIA tax drag</h3>
       <p class="muted" id="tax-drag-note">Filling the £20,000 ISA allowance keeps future gains tax-free. A GIA illustration taxes realised gains at the selected UK tax-band CGT rate above the £3,000 allowance.</p>
       <div id="tax-drag-cards" class="grid"></div>
+    </section>
+    <section id="gilts-calculator"><h3>UK Gilt vs Taxed Savings</h3>
+      <p class="muted">Compare CGT-exempt UK zero-coupon gilts (held to maturity, TCGA 1992 s.115) against taxed cash savings using official Bank of England 5-year and 10-year gilt yields and your HMRC tax band.</p>
+      <form id="gilts-form">
+        <label>Cash amount (£) <input name="principal" id="gilt-principal" type="number" min="100" max="100000000" step="500" value="50000"></label>
+        <label>UK Tax Band
+          <select name="tax_band" id="gilt-tax-band">
+            <option value="basic">Basic (20% · £1,000 PSA)</option>
+            <option value="higher" selected>Higher (40% · £500 PSA)</option>
+            <option value="additional">Additional (45% · £0 PSA)</option>
+          </select>
+        </label>
+        <label>Savings rate % <input name="savings_rate_pct" id="gilt-savings-rate" type="number" min="0" max="25" step="0.05" placeholder="BoE Bank Rate"></label>
+        <label class="check"><input type="checkbox" id="gilt-psa-used"> PSA already used elsewhere</label>
+        <button type="submit">Compare gilts vs savings</button>
+      </form>
+      <p class="status-line" id="gilts-status"></p>
+      <div id="gilts-cards" class="grid"></div>
+      <div id="gilts-table"></div>
+      <p class="muted" id="gilts-note"></p>
     </section>
   </section>
   <section class="page" id="page-connections" data-page="connections" hidden>
@@ -1215,7 +1243,10 @@ async function loadYearly(strategies){
     const row = ((books[0]||{}).calendar_returns||[]).find(item=>item.year===year) || {};
     return row.label || (body.years||[])[index] || String(year);
   });
-  const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[label+" nom", label+" real"]));
+  const header = ["Strategy","Max DD","Recovery"].concat(labels.flatMap(label=>[
+    "<span class=year-label>"+esc(label)+" nom</span>",
+    "<span class=year-label>"+esc(label)+" real</span>",
+  ]));
   const rows = books.map(book=>{
     const byYear = {};
     (book.calendar_returns||[]).forEach(row=>{ byYear[row.year] = row; byYear[String(row.year)] = row; });
@@ -1232,12 +1263,52 @@ async function loadYearly(strategies){
     const yearBits = years.map((year, index)=>{
       const row = byYear[year] || {};
       const label = row.label || labels[index] || String(year);
-      return "<span>"+esc(label)+"</span><span>"+(row.available?pct(row.nominal):"—")+" nom · "+(row.available?pct(row.real):"—")+" real</span>";
+      return "<span class=year-label>"+esc(label)+"</span><span>"+(row.available?pct(row.nominal):"—")+" nom · "+(row.available?pct(row.real):"—")+" real</span>";
     }).join("");
     return "<article class=flow-card><strong>"+esc(book.name)+"</strong><div class=kv><span>Max DD</span><span>"+pct(book.max_drawdown)+"</span><span>Recovery</span><span>"+recovery+"</span>"+yearBits+"</div></article>";
   }), "flow-card");
   const first = books[0] || {};
   yearlyDrawdownChart(document.getElementById("yearly-drawdown-chart"), document.getElementById("yearly-drawdown-tip"), first.underwater||[]);
+  renderRiskMetrics(body);
+}
+function renderRiskMetrics(body){
+  const host = document.getElementById("yearly-risk-table");
+  if(!host) return;
+  const note = document.getElementById("yearly-risk-note");
+  if(note){
+    const rfDate = body.bank_rate_as_of ? " (Bank Rate as of "+body.bank_rate_as_of+")" : "";
+    note.textContent = "Annualised volatility, Sharpe & Sortino vs live BoE Bank Rate"+rfDate+", max drawdown and recovery time.";
+  }
+  const list = [];
+  if(body.actual_portfolio) list.push(body.actual_portfolio);
+  (body.strategies||[]).forEach(b=>list.push(b));
+  const ratio = v => v==null || v==="" ? "—" : Number(v).toFixed(2);
+  const recText = b => {
+    if(b.max_drawdown==null || Number(b.max_drawdown)===0) return "—";
+    return b.recovered ? (b.recovery_days==null ? "—" : b.recovery_days+" days") : "Not recovered";
+  };
+  const header = ["Strategy","Ann. Vol","Sharpe","Sortino","Max DD","Recovery"];
+  const rows = list.map(book=>{
+    const r = book.risk || {};
+    return [
+      esc(book.name),
+      r.available ? pct(r.annualized_volatility) : "—",
+      r.is_risk_free ? "—" : ratio(r.sharpe),
+      r.is_risk_free ? "—" : ratio(r.sortino),
+      book.max_drawdown==null ? "—" : pct(book.max_drawdown),
+      recText(book),
+    ];
+  });
+  host.innerHTML = table(header, rows, true) + cards(list.map(book=>{
+    const r = book.risk || {};
+    return "<article class=flow-card><strong>"+esc(book.name)+"</strong><div class=kv>"
+      + "<span>Ann. Vol</span><span>"+(r.available?pct(r.annualized_volatility):"—")+"</span>"
+      + "<span>Sharpe</span><span>"+(r.is_risk_free?"—":ratio(r.sharpe))+"</span>"
+      + "<span>Sortino</span><span>"+(r.is_risk_free?"—":ratio(r.sortino))+"</span>"
+      + "<span>Max DD</span><span>"+(book.max_drawdown==null?"—":pct(book.max_drawdown))+"</span>"
+      + "<span>Recovery</span><span>"+recText(book)+"</span>"
+      + "</div></article>";
+  }), "flow-card");
 }
 function syncPlannerSliders(){
   const pairs = [["plan-start","plan-start-slider"],["plan-monthly","plan-monthly-slider"],["plan-horizon","plan-horizon-slider"]];
@@ -1267,6 +1338,67 @@ async function runPlanner(ev){
   if(body.error){ document.getElementById("planner-cards").innerHTML = "<p class=err>"+esc(body.error)+"</p>"; return; }
   renderProjection(body);
 }
+function renderGilts(body){
+  const status = document.getElementById("gilts-status");
+  const cardsHost = document.getElementById("gilts-cards");
+  const tableHost = document.getElementById("gilts-table");
+  const note = document.getElementById("gilts-note");
+  if(!status || !cardsHost || !tableHost) return;
+  const pctNum = v => v==null || v==="" ? "—" : Number(v).toFixed(2)+"%";
+  const srcLabel = body.gilt_yield_source==="boe" ? "live BoE" : (body.gilt_yield_source==="cache" ? "cached BoE" : "verified BoE snapshot");
+  status.className = "status-line muted";
+  status.textContent = "BoE GLC gilt curve "+(body.gilt_yield_date||"—")+" ("+srcLabel+") · BoE Bank Rate "+pctNum(body.boe_bank_rate_pct)+(body.bank_rate_as_of?" ("+body.bank_rate_as_of+")":"")+" · "+esc(body.tax_band)+" band ("+pctNum(body.savings_tax_rate_pct)+" tax · "+gbp(body.effective_psa_gbp)+" PSA)";
+  const horizons = body.horizons || [];
+  const h5 = horizons.find(h=>h.horizon_years===5) || {};
+  const h10 = horizons.find(h=>h.horizon_years===10) || {};
+  cardsHost.innerHTML = [
+    ["5y Gilt Advantage", gbp(h5.advantage_gbp)],
+    ["10y Gilt Advantage", gbp(h10.advantage_gbp)],
+    ["5y Tax-Equiv Savings", pctNum(h5.tax_equivalent_savings_rate_pct)],
+    ["10y Tax-Equiv Savings", pctNum(h10.tax_equivalent_savings_rate_pct)],
+  ].map(([k,v])=>"<div class=card><span>"+k+"</span><strong>"+v+"</strong></div>").join("");
+  const header = ["Horizon","Gilt Eff. Yield","Savings Net Yield","Tax-Equiv Savings","Gilt Terminal","Savings Terminal","Net Advantage"];
+  const rows = horizons.map(h=>[
+    h.horizon_years+" years",
+    pctNum(h.gilt_effective_yield_pct),
+    pctNum(h.savings_after_tax_yield_pct),
+    pctNum(h.tax_equivalent_savings_rate_pct),
+    gbp(h.gilt_terminal_gbp),
+    gbp(h.savings_terminal_gbp),
+    gbp(h.advantage_gbp),
+  ]);
+  tableHost.innerHTML = table(header, rows, true) + cards(horizons.map(h=>
+    "<article class=flow-card><strong>"+h.horizon_years+"-year horizon</strong><div class=kv>"
+    + "<span>Gilt Eff. Yield</span><span>"+pctNum(h.gilt_effective_yield_pct)+"</span>"
+    + "<span>Savings Net</span><span>"+pctNum(h.savings_after_tax_yield_pct)+"</span>"
+    + "<span>Tax-Equiv Rate</span><span>"+pctNum(h.tax_equivalent_savings_rate_pct)+"</span>"
+    + "<span>Gilt Terminal</span><span>"+gbp(h.gilt_terminal_gbp)+"</span>"
+    + "<span>Savings Terminal</span><span>"+gbp(h.savings_terminal_gbp)+"</span>"
+    + "<span>Net Advantage</span><span>"+gbp(h.advantage_gbp)+"</span>"
+    + "</div></article>"
+  ), "flow-card");
+  if(note) note.textContent = body.assumptions || "";
+}
+async function runGilts(ev){
+  if(ev) ev.preventDefault();
+  const status = document.getElementById("gilts-status");
+  if(!status) return;
+  const q = new URLSearchParams({
+    principal: document.getElementById("gilt-principal").value || "50000",
+    tax_band: document.getElementById("gilt-tax-band").value || "higher",
+    psa_used: document.getElementById("gilt-psa-used").checked ? "1" : "0",
+  });
+  const customRate = (document.getElementById("gilt-savings-rate").value || "").trim();
+  if(customRate !== "") q.set("savings_rate_pct", customRate);
+  try{
+    const res = await fetch("/api/planning/gilts?"+q.toString());
+    const body = await res.json();
+    if(!res.ok || body.error){ status.innerHTML = "<span class=err>"+esc(body.error||"Gilt calculation failed")+"</span>"; return; }
+    renderGilts(body);
+  }catch(err){
+    status.innerHTML = "<span class=err>"+esc(err.message||"Gilt calculation failed")+"</span>";
+  }
+}
 async function syncAll(){
   const statusIds = ["sync-all-status"];
   statusIds.forEach(id=>setStatus(id, "Syncing all providers…", null));
@@ -1289,8 +1421,35 @@ document.getElementById("planner-form").addEventListener("submit", runPlanner);
   slider.addEventListener("change", ()=>runPlanner());
 });
 ["plan-conservative","plan-base","plan-optimistic","plan-target","plan-tax-band"].forEach(id=>{
-  document.getElementById(id).addEventListener("change", ()=>runPlanner());
+  document.getElementById(id).addEventListener("change", ()=>{
+    if(id==="plan-tax-band"){
+      const gBand = document.getElementById("gilt-tax-band");
+      if(gBand && gBand.value !== document.getElementById(id).value){
+        gBand.value = document.getElementById(id).value;
+        runGilts();
+      }
+    }
+    runPlanner();
+  });
 });
+const giltsForm = document.getElementById("gilts-form");
+if(giltsForm){
+  giltsForm.addEventListener("submit", runGilts);
+  ["gilt-principal","gilt-tax-band","gilt-savings-rate","gilt-psa-used"].forEach(id=>{
+    const el = document.getElementById(id);
+    if(el) el.addEventListener("change", ()=>{
+      if(id==="gilt-tax-band"){
+        const pBand = document.getElementById("plan-tax-band");
+        if(pBand && pBand.value !== el.value){
+          pBand.value = el.value;
+          runPlanner();
+        }
+      }
+      runGilts();
+    });
+  });
+  runGilts();
+}
 document.getElementById("currency-basis-toggle").addEventListener("click", ev=>{
   const button = ev.target.closest("button[data-basis]");
   if(!button) return;
