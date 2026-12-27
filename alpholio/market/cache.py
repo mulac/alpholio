@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS market_prices(
     close_gbp TEXT NOT NULL,
     source TEXT NOT NULL,
     fetched_at TEXT NOT NULL,
+    kind TEXT, quoted_currency TEXT,
     PRIMARY KEY(symbol, date)
 );
 CREATE TABLE IF NOT EXISTS market_price_meta(
@@ -25,6 +26,10 @@ CREATE TABLE IF NOT EXISTS market_price_meta(
 
 def ensure_price_tables(db):
     db.executescript(SCHEMA)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(market_prices)")}
+    for field in ("kind", "quoted_currency"):
+        if field not in columns:
+            db.execute(f"ALTER TABLE market_prices ADD COLUMN {field} TEXT")
 
 
 def _now():
@@ -32,19 +37,24 @@ def _now():
 
 
 def save_sqlite_prices(db, series, *, source):
-    ensure_price_tables(db)
     fetched = _now()
     rows = []
     for symbol, item in series.items():
         origin = item.get("source") or source
-        for day, close in item["closes"].items():
+        if symbol == "CASH":
+            continue  # always recompute from dated Bank Rate observations
+        if not origin or origin == "fixture":
+            raise PriceError("Refusing to cache unverified prices")
+        checked = _series(symbol, item["currency"], item["kind"], item["closes"])
+        for day, close in checked["closes"].items():
             stamp = day.isoformat() if isinstance(day, date) else str(day)
             rows.append((symbol, stamp, number(close if isinstance(close, Decimal) else Decimal(str(close))),
-                         origin, fetched))
+                         origin, fetched, item["kind"], item.get("quoted_currency", BASE)))
     with db:
         db.executemany(
-            "INSERT INTO market_prices(symbol, date, close_gbp, source, fetched_at) "
-            "VALUES(?,?,?,?,?) ON CONFLICT(symbol, date) DO UPDATE SET "
+            "INSERT INTO market_prices(symbol, date, close_gbp, source, fetched_at, kind, quoted_currency) "
+            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(symbol, date) DO UPDATE SET "
+            "kind=excluded.kind, quoted_currency=excluded.quoted_currency, "
             "close_gbp=excluded.close_gbp, source=excluded.source, fetched_at=excluded.fetched_at",
             rows,
         )
@@ -64,30 +74,32 @@ def save_sqlite_prices(db, series, *, source):
 
 
 def sqlite_has_symbols(db, symbols):
-    ensure_price_tables(db)
     wanted = [symbol for symbol in symbols if symbol not in {"CASH", "BOE_CASH"}]
     if not wanted:
         return False
-    present = {row[0] for row in db.execute("SELECT DISTINCT symbol FROM market_prices")}
+    present = {row[0] for row in db.execute("SELECT DISTINCT symbol FROM market_prices WHERE kind='total_return'")}
     return all(symbol in present for symbol in wanted)
 
 
 def load_sqlite_prices(db, symbols, *, currency=BASE, macro=None, cache_path=None):
-    ensure_price_tables(db)
     series = {}
     for symbol in symbols:
         if symbol in {"CASH", "BOE_CASH"}:
             continue
         rows = db.execute(
-            "SELECT date, close_gbp, source FROM market_prices WHERE symbol=? ORDER BY date",
+            "SELECT date, close_gbp, source, quoted_currency FROM market_prices WHERE symbol=? "
+            "AND kind='total_return' ORDER BY date",
             (symbol,),
         ).fetchall()
         if not rows:
             continue
-        closes = {date.fromisoformat(day): Decimal(close) for day, close, _source in rows}
+        origins = {(row[2], row[3]) for row in rows}
+        if len(origins) != 1 or not rows[0][3]:
+            raise PriceError(f"Inconsistent price history for {symbol}. Refresh market data")
+        closes = {date.fromisoformat(day): Decimal(close) for day, close, _, _ in rows}
         item = _series(symbol, currency, "total_return", closes)
         item["source"] = "cache"
-        item["cached_from"] = rows[-1][2]
+        item["cached_from"], item["quoted_currency"] = rows[-1][2:]
         series[symbol] = item
     if "CASH" in symbols or "BOE_CASH" in symbols:
         days = sorted({day for item in series.values() for day in item["closes"]})
@@ -102,11 +114,10 @@ def load_sqlite_prices(db, symbols, *, currency=BASE, macro=None, cache_path=Non
 
 
 def cache_coverage(db):
-    ensure_price_tables(db)
     rows = []
     for symbol, first, last, count, source in db.execute(
         "SELECT symbol, min(date), max(date), count(*), max(source) "
-        "FROM market_prices GROUP BY symbol ORDER BY symbol"
+        "FROM market_prices WHERE kind='total_return' GROUP BY symbol ORDER BY symbol"
     ):
         rows.append(dict(
             ticker=symbol if "." in symbol or symbol == "CASH" else f"{symbol}.L",

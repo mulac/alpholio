@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from alpholio.flows import BASE
-from alpholio.market.yahoo import PriceError
+from alpholio.market.yahoo import PriceError, _series
 
 FIXTURE = {
     "VWRL": {
@@ -165,22 +165,6 @@ def offline():
     return bool(os.environ.get("CI") or os.environ.get("ALPHOLIO_OFFLINE"))
 
 
-def _series(symbol, currency, kind, closes):
-    parsed = {}
-    for day, close in closes.items():
-        stamp = day if isinstance(day, date) else date.fromisoformat(str(day))
-        value = close if isinstance(close, Decimal) else Decimal(str(close))
-        if not value.is_finite() or value <= 0:
-            raise PriceError("Invalid price")
-        if stamp in parsed:
-            raise PriceError("Duplicate quote")
-        parsed[stamp] = value
-    if not parsed:
-        raise PriceError("Empty price series")
-    return dict(symbol=symbol, currency=currency, kind=kind, closes=parsed,
-                _dates=sorted(parsed))
-
-
 CORE_SYMBOLS = ("VWRL", "VUSA", "VWRP", "VUAG", "IGLT", "SGLN", "CSH2")
 OPTIONAL_SYMBOLS = ("VHVG", "VAGP")
 CASH_SYMBOLS = ("CASH", "BOE_CASH")
@@ -234,11 +218,12 @@ def load_csv(path, *, currency=BASE):
     series = {}
     with Path(path).open(newline="") as source:
         for row in csv.DictReader(source):
-            symbol = row["symbol"].strip()
-            if row.get("currency", currency) != currency:
+            symbol = _canonical_symbol(row["symbol"])
+            if currency != BASE or row.get("currency") != BASE:
                 raise PriceError("Price currency must match the GBP base")
-            item = series.setdefault(symbol, dict(currency=currency, kind=row.get("kind") or "total_return",
-                                                  closes={}))
+            if not symbol or row.get("kind") != "total_return" or symbol == "CASH":
+                raise PriceError("CSV requires a security and explicit GBP total_return prices")
+            item = series.setdefault(symbol, dict(currency=currency, kind=row["kind"], closes={}))
             day = date.fromisoformat(row["date"])
             if day in item["closes"]:
                 raise PriceError("Duplicate quote")
@@ -249,13 +234,18 @@ def load_csv(path, *, currency=BASE):
 
 def load_cache(path):
     data = json.loads(Path(path).read_text())
-    return {symbol: _series(symbol, item["currency"], item.get("kind") or "total_return",
-                            item["closes"])
-            for symbol, item in data.items()}
+    result = {}
+    for symbol, item in data.items():
+        if not item.get("source") or item["source"] == "fixture" or not item.get("quoted_currency"):
+            raise PriceError(f"Unverified cache for {symbol}. Refresh market data")
+        result[symbol] = dict(_series(symbol, item["currency"], item.get("kind"), item["closes"]),
+                              source=item["source"], quoted_currency=item["quoted_currency"])
+    return result
 
 
 def save_cache(path, series):
     payload = {symbol: dict(currency=item["currency"], kind=item["kind"],
+                            source=item.get("source"), quoted_currency=item.get("quoted_currency", item["currency"]),
                             closes={day.isoformat(): format(close, "f")
                                     for day, close in item["closes"].items()})
                for symbol, item in series.items()}
@@ -263,37 +253,9 @@ def save_cache(path, series):
     Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True))
 
 
-def fetch_stooq(symbols, *, currency=BASE, macro=None, cache_path=None):
-    if offline():
-        raise PriceError("Live price fetch is disabled")
-    import httpx
-
-    series = {}
-    for symbol in symbols:
-        if symbol in CASH_SYMBOLS:
-            continue
-        ticker = symbol.lower() + (".uk" if currency == "GBP" and "." not in symbol else "")
-        url = f"https://stooq.com/q/d/l/?s={ticker}&i=d"
-        response = httpx.get(url, timeout=20, follow_redirects=False)
-        response.raise_for_status()
-        closes = {}
-        reader = csv.DictReader(response.text.splitlines())
-        for row in reader:
-            if not row.get("Date") or not row.get("Close"):
-                continue
-            closes[date.fromisoformat(row["Date"])] = Decimal(row["Close"])
-        item = _series(symbol, currency, "total_return", closes)
-        item["source"] = "stooq"
-        series[symbol] = item
-    if "CASH" in symbols or "BOE_CASH" in symbols:
-        days = sorted({day for item in series.values() for day in item["closes"]})
-        series["CASH"] = _cash_series(days, macro=macro, cache_path=cache_path, source="stooq")
-    return series
-
-
 def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None,
                macro=None, cache_path=None):
-    """Yahoo Finance first, Stooq second. Fixture is never used here."""
+    """Only adjusted London closes with explicit units qualify."""
     if offline():
         raise PriceError("Live price fetch is disabled")
     from datetime import date as date_cls
@@ -301,16 +263,8 @@ def fetch_live(symbols, *, currency=BASE, start=None, end=None, getter=None,
 
     start = start or date_cls(2019, 1, 1)
     end = end or date_cls.today()
-    try:
-        series = fetch_yahoo(symbols, start=start, end=end, currency=currency, getter=getter,
-                             macro=macro, cache_path=cache_path)
-        source = "yahoo"
-    except Exception:
-        series = fetch_stooq(symbols, currency=currency, macro=macro, cache_path=cache_path)
-        source = "stooq"
-    for item in series.values():
-        item.setdefault("source", source)
-    return series
+    return fetch_yahoo(symbols, start=start, end=end, currency=currency, getter=getter,
+                       macro=macro, cache_path=cache_path)
 
 
 DISPLAY_TICKERS = {
@@ -352,7 +306,7 @@ def _coverage(series):
 
 def price_status(*, csv_path=None, cache_path=None, db=None):
     last_refresh = None
-    source = "fixture"
+    source = "unavailable"
     error = None
     series = {}
     sqlite_rows = []
@@ -361,9 +315,9 @@ def price_status(*, csv_path=None, cache_path=None, db=None):
             series = load_csv(csv_path)
             source = "csv"
         elif db is not None:
-            from alpholio.market.cache import cache_coverage, sqlite_has_symbols
-            if sqlite_has_symbols(db, ("VWRL", "VUSA", "VWRP")):
-                sqlite_rows, meta = cache_coverage(db)
+            from alpholio.market.cache import cache_coverage
+            sqlite_rows, meta = cache_coverage(db)
+            if sqlite_rows:
                 source = "cache"
                 last_refresh = meta.get("last_refresh")
         if not series and not sqlite_rows and cache_path and Path(cache_path).is_file():
@@ -375,12 +329,11 @@ def price_status(*, csv_path=None, cache_path=None, db=None):
             else:
                 last_refresh = datetime_mtime(cache_path)
         if not series and not sqlite_rows:
-            series = load_fixture()
-            source = "fixture"
+            error = "No verified price history. Refresh market data or supply a CSV."
     except (OSError, PriceError, json.JSONDecodeError, KeyError, ValueError) as exc:
         error = str(exc) or type(exc).__name__
-        series = load_fixture()
-        source = "fixture"
+        source = "unavailable"
+        series = {}
         sqlite_rows = []
     tickers = sqlite_rows or _coverage(series)
     present = {row["ticker"] for row in tickers} | {row["symbol"] for row in tickers}
@@ -526,7 +479,7 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
                    db=None, getter=None, macro=None, macro_cache=None):
     """Load prices and report the source actually used."""
     symbols = tuple(_canonical_symbol(symbol) for symbol in symbols)
-    source = "fixture"
+    source = "unavailable"
     series = {}
     if csv_path:
         series = load_csv(csv_path, currency=currency)
@@ -556,31 +509,11 @@ def resolve_prices(*, symbols, csv_path=None, cache_path=None, live=False, curre
             save_sqlite_prices(db, series, source=source)
         if cache_path:
             save_cache(cache_path, series)
-    if not series:
-        series = load_fixture(macro=macro, cache_path=macro_cache)
-        source = "fixture"
-    missing = [symbol for symbol in symbols if symbol not in series]
-    if missing and live and not csv_path:
-        extra = fetch_live(missing, currency=currency, getter=getter, macro=macro,
-                           cache_path=macro_cache)
-        series.update(extra)
-        missing = [symbol for symbol in symbols if symbol not in series]
-    if missing:
-        fixture = load_fixture(macro=macro, cache_path=macro_cache)
-        filled = False
-        for symbol in missing:
-            if symbol in fixture:
-                series[symbol] = fixture[symbol]
-                filled = True
-        missing = [symbol for symbol in symbols if symbol not in series]
-        if filled and source != "fixture":
-            source = "fixture" if all(symbol in fixture for symbol in symbols) else source
-        if missing:
-            raise PriceError("Missing price series")
-        if filled and source == "cache":
-            # Cached history missed a requested symbol; fixture filled the gap.
-            source = "fixture"
     series = _rebuild_cash(series, symbols, macro=macro, cache_path=macro_cache, source=source)
+    missing = sorted(set(symbols) - set(series))
+    if missing:
+        raise PriceError("Missing GBP total-return prices for " + ", ".join(missing) +
+                         ". Refresh market data or supply a CSV.")
     return {symbol: series[symbol] for symbol in symbols}, source
 
 
