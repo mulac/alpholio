@@ -99,7 +99,13 @@ class HedgedSeriesTests(unittest.TestCase):
             expected = ((1 + local / 100) * (1 + fx / 100) - 1) * 100
             self.assertEqual(p.unhedged_return_pct, expected)
 
-    def test_full_hedge_replaces_fx_with_net_carry(self):
+    def test_opening_forward_leaves_intra_period_gains_exposed(self):
+        r = compute_hedged_return_series([10, 0], [10, 0], hedge_fee_annual_pct=0)
+        self.assertEqual(r.periods[0].unhedged_return_pct, D(21))
+        self.assertEqual(r.periods[0].forward_pnl_pct, D(-10))
+        self.assertEqual(r.periods[0].hedged_return_pct, D(11))
+
+    def test_full_opening_hedge_with_net_carry(self):
         r = compute_hedged_return_series(
             LOCAL,
             FX,
@@ -113,8 +119,8 @@ class HedgedSeriesTests(unittest.TestCase):
         self.assertEqual(r.period_carry_pct, D(0))
         self.assertEqual(r.period_fee_pct, D("0.01"))
         self.assertEqual(r.net_period_carry_pct, D("-0.01"))
-        for p, local in zip(r.periods, LOCAL, strict=True):
-            expected = ((1 + local / 100) * (1 - D("0.0001")) - 1) * 100
+        for p, fx in zip(r.periods, FX, strict=True):
+            expected = p.unhedged_return_pct - fx - D("0.01")
             self.assertEqual(p.hedged_return_pct, expected)
         drag = ((1 - D("0.0001")) ** len(LOCAL) - 1) * 100
         self.assertEqual(r.total_carry_and_fee_drag_pct, drag)
@@ -145,8 +151,8 @@ class HedgedSeriesTests(unittest.TestCase):
             hedge_fee_annual_pct=D("0"),
         )
         # net carry is zero with equal default rates and no fee.
-        first = ((D("1.01")) * (1 + D("0.5") * D("0.04")) - 1) * 100
-        second = ((D("1.02")) * (1 + D("0.5") * D("-0.02")) - 1) * 100
+        first = D("3.04")
+        second = D("0.96")
         self.assertEqual(r.periods[0].hedged_return_pct, first)
         self.assertEqual(r.periods[1].hedged_return_pct, second)
 

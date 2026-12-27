@@ -20,8 +20,9 @@ Conventions
   forward premium earned by a GBP investor hedging a foreign currency is
   ((1 + r_dom) / (1 + r_for)) ** (1 / periods_per_year) - 1. The hedge fee
   hedge_fee_annual_pct / periods_per_year is subtracted from it.
-* A partially hedged period return is
-  (1 + r_local) * (1 + (1 - h) * r_fx + h * carry_net) - 1.
+* Sell h times the opening foreign notional forward, resetting each period.
+  The forward earns h * (carry_net - r_fx) on top of the asset return.
+  Intra-period local gains remain exposed to FX until the next reset.
   With h = 0 this is exactly the unhedged GBP return.
 * Volatility is the sample standard deviation (divisor n - 1) of period
   returns, annualised by sqrt(periods_per_year).
@@ -266,6 +267,7 @@ class HedgedPeriod(_Serialisable):
     fx_return_pct: Decimal
     unhedged_return_pct: Decimal
     hedged_return_pct: Decimal
+    forward_pnl_pct: Decimal
     carry_and_fee_pct: Decimal
     unhedged_wealth_index: Decimal
     hedged_wealth_index: Decimal
@@ -312,7 +314,7 @@ def compute_hedged_return_series(
     The unhedged and hedged GBP returns for the period are::
 
         unhedged = (1 + r_local) * (1 + r_fx) - 1
-        hedged   = (1 + r_local) * (1 + (1 - h) * r_fx + h * net) - 1
+        hedged   = unhedged + h * (net - r_fx)
 
     total_carry_and_fee_drag_pct is the compounded contribution of the hedge
     leg, (prod(1 + h * net) - 1) * 100; it is negative when the hedge costs
@@ -354,12 +356,10 @@ def compute_hedged_return_series(
             local = _pct_to_fraction(local_pct)
             fx = _pct_to_fraction(fx_pct)
             r_unhedged = (ONE + local) * (ONE + fx) - ONE
-            hedge_factor = ONE + (ONE - h) * fx + h * net
-            if hedge_factor < ZERO:
-                raise FxHedgingInputError(
-                    f"hedged currency factor is negative in period {i}"
-                )
-            r_hedged = (ONE + local) * hedge_factor - ONE
+            forward_pnl = h * (net - fx)
+            r_hedged = r_unhedged + forward_pnl
+            if r_hedged < -ONE:
+                raise FxHedgingInputError(f"hedge exhausts capital in period {i}")
             unhedged.append(r_unhedged)
             hedged.append(r_hedged)
             unhedged_wealth *= ONE + r_unhedged
@@ -372,6 +372,7 @@ def compute_hedged_return_series(
                     fx_return_pct=fx_pct,
                     unhedged_return_pct=_fraction_to_pct(r_unhedged),
                     hedged_return_pct=_fraction_to_pct(r_hedged),
+                    forward_pnl_pct=_fraction_to_pct(forward_pnl),
                     carry_and_fee_pct=_fraction_to_pct(h * net),
                     unhedged_wealth_index=unhedged_wealth,
                     hedged_wealth_index=hedged_wealth,
