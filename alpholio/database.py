@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS cashflow_ids(
     UNIQUE(account, external_id),
     FOREIGN KEY(account, external_id) REFERENCES events(account, external_id)
 );
+CREATE TABLE IF NOT EXISTS transfer_decisions(
+    decision TEXT NOT NULL CHECK(decision IN ('forced','forbidden','external')),
+    first_id INTEGER NOT NULL REFERENCES cashflow_ids(id) ON DELETE CASCADE,
+    second_id INTEGER NOT NULL REFERENCES cashflow_ids(id) ON DELETE CASCADE,
+    note TEXT,
+    PRIMARY KEY(first_id,second_id)
+);
 CREATE VIEW IF NOT EXISTS current_balances AS
     SELECT a.provider, a.label, s.* FROM snapshots s JOIN accounts a ON a.id=s.account
     WHERE s.observed_at=(SELECT MAX(observed_at) FROM snapshots WHERE account=s.account);

@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from alpholio.custodians.base import Provider
 from alpholio.database import now, save
+from alpholio.transfers import reconcile_transfers
 
 ERROR_LIMIT = 240
 _TOKEN_QUERY = re.compile(r"([?&]t=)[^&\s]+", re.I)
@@ -30,6 +31,8 @@ def sync(db, provider: Provider):
         batch = provider.sync(cursor)
         with db:
             save(db, run, key, batch, previous)
+            if batch.events:
+                reconcile_transfers(db)
         return batch
     except Exception as exc:
         with db:

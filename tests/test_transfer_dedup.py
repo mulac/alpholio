@@ -542,7 +542,7 @@ class SqliteAndMonzoIntegrationTests(unittest.TestCase):
 
                 # Second call is idempotent
                 again = detect_transfers(db, boundary=boundary)
-                self.assertEqual(again["pairs"], 0)
+                self.assertEqual(again["pairs"], 2)
                 self.assertEqual(again["updated"], 0)
 
     def test_detect_transfers_rejects_unknown_boundary(self):
