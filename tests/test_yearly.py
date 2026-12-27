@@ -34,7 +34,7 @@ class YearlyMathTests(unittest.TestCase):
     def test_calendar_years_cover_requested_labels(self):
         payload = yearly_analytics(self.compared, snapshot=self.snapshot)
         self.assertEqual(payload["calendar_years"], [2024, 2025, 2026])
-        self.assertIn("2026 YTD", payload["years"])
+        self.assertIn("2026 (partial)", payload["years"])
         self.assertEqual(len(payload["strategies"]), 5)
         vwrl = next(item for item in payload["strategies"] if item["name"] == "100% VWRL")
         by_year = {row["year"]: row for row in vwrl["calendar_returns"]}
@@ -42,16 +42,16 @@ class YearlyMathTests(unittest.TestCase):
         self.assertNotIn(2023, by_year)
         self.assertTrue(by_year[2024]["available"])
         self.assertTrue(by_year[2025]["available"])
-        self.assertTrue(by_year[2026]["available"])
-        self.assertEqual(by_year[2024]["label"], "2024")
-        self.assertEqual(by_year[2025]["label"], "2025")
-        self.assertEqual(by_year[2026]["label"], "2026 YTD")
-        self.assertFalse(by_year[2024]["partial"])
-        self.assertFalse(by_year[2025]["partial"])
+        self.assertFalse(by_year[2026]["available"])
+        self.assertEqual(by_year[2024]["label"], "2024 (partial)")
+        self.assertEqual(by_year[2025]["label"], "2025 (partial)")
+        self.assertEqual(by_year[2026]["label"], "2026 (partial)")
+        self.assertTrue(by_year[2024]["partial"])
+        self.assertTrue(by_year[2025]["partial"])
         self.assertTrue(by_year[2026]["partial"])
         self.assertEqual(by_year[2024]["start_date"][:4], "2024")
         self.assertEqual(by_year[2026]["end_date"][:4], "2026")
-        self.assertEqual(payload["years"], ["2024", "2025", "2026 YTD"])
+        self.assertEqual(payload["years"], ["2024 (partial)", "2025 (partial)", "2026 (partial)"])
         self.assertIsNotNone(by_year[2024]["nominal"])
         self.assertIsNotNone(by_year[2024]["real"])
         self.assertGreater(Decimal(by_year[2024]["nominal"]), Decimal("0"))
@@ -84,7 +84,7 @@ class YearlyMathTests(unittest.TestCase):
         self.assertEqual(year_2021["label"], "2021")
         self.assertFalse(year_2021["partial"])
         year_2026 = calendar_year_return(series, 2026, as_of=date(2026, 1, 2))
-        self.assertEqual(year_2026["label"], "2026 YTD")
+        self.assertEqual(year_2026["label"], "2026 (partial)")
         self.assertTrue(year_2026["partial"])
 
     def test_year_range_follows_history_and_cutoff(self):
@@ -104,6 +104,29 @@ class YearlyMathTests(unittest.TestCase):
         self.assertEqual(book["max_drawdown"], "0")
         self.assertEqual(book["risk"]["observations"], 2)
 
+    def test_stale_prior_close_cannot_import_last_year_return(self):
+        series = [
+            dict(date="2024-06-30", index="100"),
+            dict(date="2025-01-02", index="150"),
+            dict(date="2025-12-31", index="165"),
+        ]
+        result = calendar_year_return(series, 2025)
+        self.assertEqual(result["start"], "2025-01-02")
+        self.assertEqual(result["nominal"], "0.1")
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["label"], "2025 (partial)")
+
+    def test_year_end_tolerance_and_stale_closing_quote(self):
+        series = [dict(date="2024-12-26", index="100"),
+                  dict(date="2025-12-26", index="110")]
+        result = calendar_year_return(series, 2025, as_of=date(2025, 12, 31))
+        self.assertEqual(result["nominal"], "0.1")
+        self.assertFalse(result["partial"])
+        series[-1]["date"] = "2025-12-25"
+        self.assertTrue(calendar_year_return(series, 2025, as_of=date(2025, 12, 31))["partial"])
+        series[0]["date"] = "2024-12-25"
+        self.assertFalse(calendar_year_return(series, 2025)["available"])
+
     def test_drawdown_recovery_days_are_non_negative_when_recovered(self):
         series = self.compared["strategies"][2]["series"]
         stats = drawdown_stats(series)
@@ -113,7 +136,7 @@ class YearlyMathTests(unittest.TestCase):
             self.assertIsNotNone(stats["recovery_date"])
         year = calendar_year_return(series, 2025)
         self.assertTrue(year["available"])
-        self.assertEqual(year["start"][:4], "2024")
+        self.assertEqual(year["start"], "2025-01-02")
 
 
 class YearlyHttpTests(unittest.TestCase):
@@ -157,4 +180,4 @@ class YearlyHttpTests(unittest.TestCase):
         self.assertIn("partial", labels[2024])
         self.assertIn("start_date", labels[2024])
         self.assertIn("end_date", labels[2024])
-        self.assertEqual(labels[2026]["label"], "2026 YTD")
+        self.assertEqual(labels[2026]["label"], "2026 (partial)")

@@ -309,8 +309,10 @@ schedules for 2024/25, 2025/26 and 2026/27 so past years keep the rates that
 applied then. Calendar-year nominal and CPIH-real returns, max drawdown
 and recovery days sit in a collapsed **Year-by-year & drawdowns** panel under
 the strategy table so Overview stays quiet. Partial years are labelled, for
-example `2020 (from Aug)` when history starts after 15 January, and the
-current incomplete year is marked `YTD`. If the ledger has no funding
+example `2020 (from Aug)` or `2026 YTD`. Year-end marks must be within five
+calendar days of the boundary. With no valid prior close or initial opening
+unit, the return starts at the first in-year observation and is partial.
+A single close without an opening level gives no return. If the ledger has no funding
 yet, **Preview with sample portfolio** loads 24 months of invented ISA,
 Invest, IBKR and Monzo history in memory. A **Sample data** banner stays
 visible until you exit preview. **Sync all** refreshes every configured
