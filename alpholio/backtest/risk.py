@@ -17,7 +17,7 @@ from datetime import date
 from decimal import Decimal
 
 from alpholio.database import number
-from alpholio.macro import bank_rate_on, load_macro
+from alpholio.macro import cash_closes, load_macro
 
 
 def _float(value):
@@ -93,16 +93,16 @@ def compute_risk_metrics(series, *, snapshot=None, is_risk_free=False):
             is_risk_free=bool(is_risk_free),
         )
 
+    start_val = float(series[0].get("opening_index", start_val))
+    cash = cash_closes([day for day, _ in points], snapshot)
     years = span_days / 365.25
     rets = []
     excess = []
     for i in range(1, len(points)):
         prev_day, prev_val = points[i - 1]
         day, val = points[i]
-        ret = (val / prev_val) - 1.0
-        dt = max(0, (day - prev_day).days)
-        rate = float(bank_rate_on(snapshot, day)) / 100.0
-        rf = ((1.0 + rate) ** (dt / 365.0)) - 1.0 if dt > 0 else 0.0
+        ret = val / (start_val if i == 1 else prev_val) - 1.0
+        rf = float(cash[day] / cash[prev_day] - 1)
         rets.append(ret)
         excess.append(ret - rf)
 
@@ -118,7 +118,7 @@ def compute_risk_metrics(series, *, snapshot=None, is_risk_free=False):
 
     cagr = (end_val / start_val) ** (1.0 / years) - 1.0
 
-    peak = points[0][1]
+    peak = start_val
     worst_dd = 0.0
     for _, val in points:
         if val > peak:
